@@ -440,3 +440,14 @@ details > summary { cursor: pointer; color: var(--qr-light-blue); font-weight: 7
 .fault-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: .6rem; }
 .fault-grid .btn-safety { display: flex; flex-direction: column; align-items: flex-start; text-align: left; gap: .1rem; padding: .8rem 1rem; border-radius: .6rem; min-height: 64px; justify-content: center; }
 .fault-grid .btn-safety .small { font-weight: 400; }
+
+/* TOI on duty card */
+.toi-card { background: #fff; border: 1px solid var(--qr-line); border-left: 6px solid #A7A9AC; border-radius: .6rem; padding: .8rem 1rem; }
+.toi-card.on { border-left-color: #00AF9E; box-shadow: 0 1px 4px rgba(21,26,64,.08); }
+.toi-dot { width: .8rem; height: .8rem; border-radius: 50%; display: inline-block; flex: none; }
+.toi-dot.on { background: #00AF9E; box-shadow: 0 0 0 4px rgba(0,175,158,.2); }
+.toi-dot.off { background: #A7A9AC; }
+/* Call button: QR dark green takes black text */
+.btn-call { background: #00AF9E; border-color: #00AF9E; color: #000; font-weight: 700; font-size: 1.15rem; padding: .75rem 1rem; display: flex; align-items: center; justify-content: center; gap: .5rem; border-radius: .6rem; }
+.btn-call:hover, .btn-call:focus-visible { background: #009585; border-color: #009585; color: #000; }
+.btn-call svg { width: 22px; height: 22px; }
