@@ -11,6 +11,7 @@
   var APP_CHANGES = [
     'Uniform orders: when the uniform store sends your order to Kippa Ring, you\'ll get a notification as soon as it arrives',
     'See your uniform orders any time under Me → My uniform orders, and tap "I\'ve picked it up" when you collect it',
+    'TOI on duty: the home screen shows when your TOI is on duty, with a Call TOI button to ring them',
     'Report a fault: the orange button on the home screen opens the QR Building Faults page',
     'Suggestion box: share ideas or concerns anonymously under Me → Suggestion box. Your name is never saved with it',
     'Union chats: RTBU and AFULE members are added to their union\'s chat automatically'
@@ -156,6 +157,7 @@
     megaphone: ico('<path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/>'),
     clip: ico('<path d="M21 11.5l-8.5 8.5a5 5 0 0 1-7-7L14 4.5a3.3 3.3 0 0 1 4.7 4.7L10.2 17.7a1.7 1.7 0 0 1-2.4-2.4L15.5 7.6"/>'),
     pdf: ico('<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/><path d="M8 15h1.5a1.5 1.5 0 0 0 0-3H8v5"/><path d="M13 12v5h1a2 2 0 0 0 2-2v-1a2 2 0 0 0-2-2z"/>'),
+    phone: ico('<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/>'),
     wrench: ico('<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z"/>'),
     bulb: ico('<path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/>'),
     shirt: ico('<path d="M8 3L3 6l2 4 3-1v12h8V9l3 1 2-4-5-3a4 4 0 0 1-8 0z"/>'),
@@ -233,7 +235,7 @@
   // ------------------------------------------------------------------
   async function pulse() {
     if (!S.token || document.hidden) return;
-    try { S.pulse = await call('heartbeat', null, { bg: true }); renderNav(); flushOutbox(); maybeUrgentPopup(); maybeWhatsNew(); paintBroadcastBanner(); } catch (_) {}
+    try { S.pulse = await call('heartbeat', null, { bg: true }); renderNav(); flushOutbox(); maybeUrgentPopup(); maybeWhatsNew(); paintBroadcastBanner(); paintToiCard(); } catch (_) {}
   }
   setInterval(pulse, 25000);
   document.addEventListener('visibilitychange', function () { if (!document.hidden) pulse(); });
@@ -249,20 +251,20 @@
       { href: '#/stock', label: 'Stock', icon: I.stock, match: /^#\/(stock|import)/, dot: S.pulse.low },
       { href: '#/count', label: 'Count', icon: I.count, match: /^#\/count/ },
       { href: '#/messages', label: 'Messages', icon: I.chat, match: /^#\/(chat|messages|broadcast)/, dot: (S.pulse.unread || 0) + (S.pulse.broadcasts || 0) },
-      { href: '#/more', label: 'More', icon: I.more, match: /^#\/(more|receive|reports|tracks|staff|settings|share|me|history|whatsnew|uniforms|my-uniforms|suggest|faults)/, dot: S.pulse.suggestions_new }
+      { href: '#/more', label: 'More', icon: I.more, match: /^#\/(more|receive|reports|tracks|staff|settings|share|me|history|whatsnew|uniforms|my-uniforms|suggest|faults|shifts)/, dot: S.pulse.suggestions_new }
     ];
     if (isAdministrator()) return [
       { href: '#/', label: 'Home', icon: I.home, match: /^#\/?$/ },
       { href: '#/take', label: 'Take', icon: I.take, match: /^#\/take/ },
       { href: '#/count', label: 'Count', icon: I.count, match: /^#\/count/ },
       { href: '#/messages', label: 'Messages', icon: I.chat, match: /^#\/(chat|messages|broadcast)/, dot: (S.pulse.unread || 0) + (S.pulse.broadcasts || 0) },
-      { href: '#/more', label: 'More', icon: I.more, match: /^#\/(more|receive|staff|share|me|history|whatsnew|uniforms|my-uniforms|suggest|faults)/ }
+      { href: '#/more', label: 'More', icon: I.more, match: /^#\/(more|receive|staff|share|me|history|whatsnew|uniforms|my-uniforms|suggest|faults|shifts)/ }
     ];
     return [
       { href: '#/take', label: 'Take', icon: I.take, match: /^#\/(take)?\/?$/ },
       { href: '#/history', label: 'My history', icon: I.history, match: /^#\/history/ },
       { href: '#/messages', label: 'Messages', icon: I.chat, match: /^#\/(chat|messages|broadcast)/, dot: (S.pulse.unread || 0) + (S.pulse.broadcasts || 0) },
-      { href: '#/me', label: 'Me', icon: I.me, match: /^#\/(me|whatsnew|my-uniforms|suggest|faults)/, dot: S.pulse.uniforms_ready }
+      { href: '#/me', label: 'Me', icon: I.me, match: /^#\/(me|whatsnew|my-uniforms|suggest|faults|shifts)/, dot: S.pulse.uniforms_ready }
     ];
   }
   function renderNav() {
@@ -309,6 +311,7 @@
     [/^#\/my-uniforms$/, function () { return viewMyUniforms(); }],
     [/^#\/suggest$/, function () { return viewSuggest(); }],
     [/^#\/faults$/, function () { return viewFaults(); }],
+    [/^#\/shifts$/, function () { return adminOnly(viewShifts); }],
     [/^#\/suggestions(\/done)?$/, function (m) { return adminOnly(function () { return viewSuggestions(!!m[1]); }); }]
   ];
   function adminOnly(fn) { if (!isAdmin()) { location.hash = isOffice() ? '#/' : '#/take'; return; } return fn(); }
@@ -617,7 +620,7 @@
     Object.keys(S.cart).forEach(function (id) { if (!S.items.some(function (i) { return i.id === id; })) delete S.cart[id]; });
 
     render(
-      '<div id="bcBanner"></div><div id="pushPrompt"></div>' +
+      '<div id="bcBanner"></div><div id="pushPrompt"></div>' + (isOffice() ? '' : '<div id="toiCard"></div>') +
       '<div class="page-title"><h4>Take items</h4>' + (isAdmin() ? '' : '<a href="#/history" class="small">My history</a>') + '</div>' +
       '<p class="text-muted mb-1" style="margin-top:-.5rem">Tap <b>+</b> for each thing you take, then press <b>Review</b>.</p>' +
       '<div class="search-bar">' +
@@ -628,7 +631,7 @@
       '<div id="itemList" class="item-list"></div>' +
       (isOffice() ? '' : '<div class="mt-4">' + faultBlock() + '</div>') +
       '<div class="cart-bar" id="cartBar"></div>');
-    paintItems(); paintCart(); paintBroadcastBanner(); loadThumbs(S.items); paintPushPrompt();
+    paintItems(); paintCart(); paintBroadcastBanner(); loadThumbs(S.items); paintPushPrompt(); paintToiCard(true);
     on($app, 'click', '[data-zoom]', function (e, b) { zoomPhoto(S.items.find(function (i) { return i.id === b.getAttribute('data-zoom'); })); });
 
     qs('#tSearch').addEventListener('input', debounce(function (e) { takeFilter.q = e.target.value; paintItems(); }, 120));
@@ -1003,6 +1006,7 @@
     render(
       '<div id="bcBanner"></div><div id="pushPrompt"></div>' +
       '<div class="page-title"><h4>G\'day, ' + esc(S.me.name.split(' ')[0]) + '</h4><span class="small text-muted">' + esc(fmtDay(new Date().toISOString())) + '</span></div>' +
+      '<div id="toiCard"></div>' +
       '<div class="tiles mb-3">' +
         '<a class="tile' + (d.low.length ? ' is-alert' : '') + '" href="#/stock?low"><div class="tile-n">' + d.low.length + '</div><div class="tile-l">To reorder</div></a>' +
         '<a class="tile" href="#/reports"><div class="tile-n">' + d.today_takes + '</div><div class="tile-l">Taken today</div></a>' +
@@ -1036,6 +1040,7 @@
           '<div class="grow"><div class="ttl"' + (t.undone ? ' style="text-decoration:line-through;opacity:.6"' : '') + '>' + Math.abs(t.qty) + ' × ' + esc(t.item) + '</div>' +
           '<div class="sub">' + esc(t.who || '—') + ' · ' + esc(when(t.created_at)) + (t.note ? ' · ' + esc(t.note) : '') + '</div></div></div>';
       }).join('') + '</div><div class="text-center mt-2"><a href="#/reports">See all activity →</a></div>' : '<div class="empty">No activity yet.</div>'));
+    paintToiCard(true);
     paintBroadcastBanner(); paintPushPrompt();
     var co = qs('#copyOrder'); if (co) co.addEventListener('click', function () { copyText(reorderText(d.low)); });
     var cc = qs('#csvOrder'); if (cc) cc.addEventListener('click', function () {
@@ -1055,6 +1060,7 @@
     var open = st.find(function (x) { return x.status === 'open'; });
     render('<div id="bcBanner"></div><div id="pushPrompt"></div>' +
       '<div class="page-title"><h4>G\'day, ' + esc(S.me.name.split(' ')[0]) + '</h4><span class="small text-muted">' + esc(fmtDay(new Date().toISOString())) + '</span></div>' +
+      '<div id="toiCard"></div>' +
       (open ? '<div class="alert alert-info d-flex align-items-center justify-content-between gap-2"><span>A stocktake is in progress.</span><a class="btn btn-sm btn-primary" href="#/count">Continue</a></div>' : '') +
       '<div class="action-grid mb-3">' +
         '<a class="action primary" href="#/take">' + I.take + 'Take items</a>' +
@@ -1066,7 +1072,7 @@
       '</div>' +
       faultBlock() +
       '<div class="list"><a class="list-row" href="#/share"><span style="width:26px;color:var(--qr-light-blue)">' + I.export + '</span><div class="grow"><div class="ttl">Share the app</div><div class="sub">Send the link to the crew</div></div><span class="text-muted">›</span></a></div>');
-    paintBroadcastBanner(); paintPushPrompt();
+    paintBroadcastBanner(); paintPushPrompt(); paintToiCard(true);
   }
 
   function viewShare() {
@@ -1113,6 +1119,7 @@
       '<div class="list mb-3">' +
         row('#/broadcasts', I.megaphone, 'TOI Broadcasts', 'Notices to everyone, with PDFs & photos') +
         row('#/receive', I.truck, 'Receive a delivery', 'Add stock that has arrived') +
+        row('#/shifts', I.phone, 'My shifts', 'TOI on duty card and Call TOI button') +
         row('#/uniforms', I.shirt, 'Uniform collections', 'Orders from TRACKS coming to the depot') +
         row('#/faults', I.wrench, 'Report a fault', 'Building and facilities faults') +
         row('#/tracks', I.export, 'TRACKS entry', 'Everything taken since you last entered it') +
@@ -1910,6 +1917,172 @@
     if (off) off.addEventListener('click', async function () {
       if (!(await confirmSheet('Turn off the TRACKS link?', '<p>TRACKS won\'t be able to send uniform orders here. Tickets you already have stay.</p>', 'Turn off', true))) return;
       try { await call('tracks_link_set', { p_on: false }); paintTracksLink(); } catch (err) { errToast(err); }
+    });
+  }
+
+  // ------------------------------------------------------------------
+  //  TOI ON DUTY card + Call TOI button
+  // ------------------------------------------------------------------
+  var TOI_KINDS = [['coverage', 'Coverage'], ['test_train', 'Test train'], ['assessment', 'Assessment'], ['audits', 'Audits / Routes']];
+  function shiftWhen(iso) {
+    var k = dayKey(iso), t = todayKey();
+    if (k === t) return fmtTime(iso);
+    if (k === addDays(t, 1)) return 'tomorrow ' + fmtTime(iso);
+    return fmtDay(iso) + ' ' + fmtTime(iso);
+  }
+  function toiKindBadge(kind, label) {
+    var c = kind === 'coverage' ? 'background:#00768C;color:#fff' : kind === 'test_train' ? 'background:#FECA32;color:#000' : kind === 'assessment' ? 'background:#6AE3C1;color:#000' : 'background:#E4E1D8;color:#000';
+    return '<span class="badge" style="' + c + ';font-size:.85rem">' + esc(label) + '</span>';
+  }
+  function toiCardHtml(t) {
+    if (!t) return '';
+    var mine = isAdmin() ? '<a href="#/shifts" class="small ms-auto">My shifts ›</a>' : '';
+    if (!t.on || !t.on.length) {
+      return '<div class="toi-card off mb-3"><div class="d-flex align-items-center gap-2"><span class="toi-dot off"></span><b>TOI off duty</b>' + mine + '</div>' +
+        (t.next ? '<div class="small text-muted mt-1">Next on duty: ' + esc(t.next.name) + ', ' + esc(shiftWhen(t.next.starts_at)) + '</div>' : '') + '</div>';
+    }
+    return t.on.map(function (p, i) {
+      return '<div class="toi-card on mb-3"><div class="d-flex align-items-center gap-2 flex-wrap"><span class="toi-dot on"></span><b>TOI on duty</b>' + (i === 0 ? mine : '') + '</div>' +
+        '<div class="d-flex align-items-center gap-2 flex-wrap mt-1"><span class="fs-5 fw-bold">' + esc(p.name) + '</span>' + toiKindBadge(p.kind, p.kind_label) + '</div>' +
+        '<div class="small text-muted mb-2">Until ' + esc(shiftWhen(p.ends_at)) + '</div>' +
+        (p.phone ? '<a class="btn btn-call w-100" href="tel:' + esc(p.phone) + '">' + I.phone + ' Call TOI</a>'
+                 : (isAdmin() ? '<div class="small" style="color:#9a4a10">Add your phone number in <a href="#/shifts">My shifts</a> so the crew can call you.</div>' : '')) +
+        '</div>';
+    }).join('');
+  }
+  async function paintToiCard(fresh) {
+    var el = qs('#toiCard'); if (!el) return;
+    var t = S.pulse && S.pulse.toi;
+    if (fresh || !t) {
+      try { t = await call('toi_status', null, { bg: true }); S.pulse = S.pulse || {}; S.pulse.toi = t; } catch (_) { return; }
+      el = qs('#toiCard'); if (!el) return;
+    }
+    el.innerHTML = toiCardHtml(t);
+  }
+
+  // ----- Managers: My shifts -----
+  function brisIso(date, time) { return date + 'T' + time + ':00+10:00'; }  // Brisbane has no daylight saving
+  function brisToday() { return todayKey(); }
+  function brisNowTime() { return new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: TZ }); }
+  function isoDate(iso) { return dayKey(iso); }
+  function isoTime(iso) { return new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: TZ }); }
+  // finish on/before start means it runs past midnight
+  function shiftRange(date, start, finish) {
+    var s = brisIso(date, start), e = brisIso(date, finish);
+    if (new Date(e) <= new Date(s)) e = brisIso(addDays(date, 1), finish);
+    return [s, e];
+  }
+  function kindOptions(sel) { return TOI_KINDS.map(function (k) { return '<option value="' + k[0] + '"' + (k[0] === sel ? ' selected' : '') + '>' + k[1] + '</option>'; }).join(''); }
+
+  async function viewShifts() {
+    loading();
+    var d = await call('my_shifts');
+    var cur = d.shifts.find(function (x) { return x.now; });
+    var upcoming = d.shifts.filter(function (x) { return !x.now && new Date(x.ends_at) > new Date(); });
+    render('<div class="page-title"><h4>My shifts</h4></div>' +
+      '<p class="small text-muted">Everyone sees a <b>TOI on duty</b> card with a <b>Call TOI</b> button while you\'re on a shift. Coverage, Test train and Assessment show by name, and any other shift shows as <b>Audits / Routes</b>. When you\'re off duty, the button disappears.</p>' +
+      '<div class="card mb-3"><div class="card-header">📞 Your phone number</div><div class="card-body">' +
+        '<div class="d-flex gap-2"><input class="form-control" id="shPhone" type="tel" inputmode="tel" maxlength="20" placeholder="04xx xxx xxx" value="' + esc(d.phone || '') + '">' +
+        '<button class="btn btn-primary" id="shPhoneSave">Save</button></div>' +
+        '<div class="form-text">Only shown to signed-in crew, and only while you\'re on duty.</div></div></div>' +
+      (cur
+        ? '<div class="card mb-3" style="border:2px solid #00AF9E"><div class="card-body"><div class="d-flex align-items-center gap-2 mb-1"><span class="toi-dot on"></span><b>You\'re on duty</b> ' + toiKindBadge(cur.kind, cur.kind_label) + '</div>' +
+          '<div class="small text-muted mb-2">Until ' + esc(shiftWhen(cur.ends_at)) + '</div>' +
+          (cur.source === 'roster' ? '<div class="small text-muted mb-2">From your roster. Going off duty early or changing it here overrides the roster.</div>' : '') +
+          '<div class="d-flex gap-2"><button class="btn btn-outline-secondary" data-edit="' + cur.id + '">Change</button><button class="btn btn-dark flex-grow-1" id="shOff">Go off duty now</button></div></div></div>'
+        : '<div class="card mb-3"><div class="card-header">On duty now</div><div class="card-body"><div class="row g-2">' +
+          '<div class="col-7"><label class="form-label" for="nowKind">Shift</label><select class="form-select" id="nowKind">' + kindOptions('audits') + '</select></div>' +
+          '<div class="col-5"><label class="form-label" for="nowEnd">Until</label><input class="form-control" type="time" id="nowEnd" value="' + esc(isoTime(new Date(Date.now() + 8 * 3600000).toISOString())) + '"></div>' +
+          '<div class="col-12"><button class="btn btn-primary w-100" id="shOn">Go on duty now</button></div></div></div></div>') +
+      '<div class="d-flex justify-content-between align-items-center"><div class="section-title mb-0">Coming up</div><button class="btn btn-sm btn-outline-primary" id="shAdd">+ Add shift</button></div>' +
+      '<div class="mt-2">' + (upcoming.length ? upcoming.map(function (x) {
+        return '<div class="list-row" style="border:1px solid var(--qr-line);border-radius:.5rem;margin-bottom:.5rem"><div class="grow"><div class="ttl">' + esc(fmtDay(x.starts_at)) + ', ' + esc(fmtTime(x.starts_at)) + ' – ' + esc(shiftWhen(x.ends_at).replace('tomorrow ', '')) +
+          (dayKey(x.ends_at) !== dayKey(x.starts_at) ? ' <span class="small text-muted">(next day)</span>' : '') + '</div><div class="sub">' + toiKindBadge(x.kind, x.kind_label) + (x.source === 'roster' ? ' <span class="badge bg-light text-dark border">From roster</span>' : '') + (x.note ? ' ' + esc(x.note) : '') + '</div></div>' +
+          '<button class="btn btn-sm btn-outline-secondary" data-edit="' + x.id + '">Edit</button></div>';
+      }).join('') : '<div class="empty">No shifts coming up. Add them here, or link your roster below.</div>') + '</div>' +
+      '<div id="rosterLink" class="mt-4"></div>');
+    paintRosterLink();
+
+    qs('#shPhoneSave').addEventListener('click', async function () {
+      try { await call('save_my_phone', { p_phone: qs('#shPhone').value }); toast('Phone number saved'); } catch (err) { errToast(err); }
+    });
+    var on1 = qs('#shOn');
+    if (on1) on1.addEventListener('click', async function () {
+      var end = qs('#nowEnd').value; if (!end) { qs('#nowEnd').focus(); return; }
+      var r = shiftRange(brisToday(), brisNowTime(), end);
+      try { await call('save_shift', { p_starts: new Date().toISOString(), p_ends: r[1], p_kind: qs('#nowKind').value }); toast('You\'re on duty — the crew can now call you'); pulse(); viewShifts(); }
+      catch (err) { errToast(err); }
+    });
+    var off = qs('#shOff');
+    if (off) off.addEventListener('click', async function () {
+      try { await call('end_shift_now'); toast('You\'re off duty — the Call TOI button is hidden'); pulse(); viewShifts(); } catch (err) { errToast(err); }
+    });
+    qs('#shAdd').addEventListener('click', function () { shiftSheet(null); });
+    on($app, 'click', '[data-edit]', function (e, b) { shiftSheet(d.shifts.find(function (x) { return x.id === +b.getAttribute('data-edit'); })); });
+  }
+
+  // ----- Roster link (shift calendar on SharePoint -> Kippa Crew) -----
+  function rosterCode(key) {
+    var c = window.KRD_CONFIG || {};
+    return '  const KIPPA_CREW = {\n' +
+           "    URL: '" + String(c.SUPABASE_URL || 'https://YOUR-PROJECT.supabase.co').replace(/\/+$/, '') + "',\n" +
+           "    ANON_KEY: '" + String(c.SUPABASE_ANON_KEY || 'YOUR-PUBLISHABLE-KEY') + "',\n" +
+           "    LINK_KEY: '" + key + "',\n" +
+           "    NAME: '" + String((S.me && S.me.name) || '').replace(/'/g, '') + "'\n" +
+           '  };';
+  }
+  async function paintRosterLink() {
+    var host = qs('#rosterLink'); if (!host) return;
+    var seq0 = routeSeq, t;
+    try { t = await call('roster_link_info', null, { bg: true }); } catch (_) { host.innerHTML = ''; return; }
+    if (seq0 !== routeSeq || !document.body.contains(host)) return;
+    host.innerHTML = '<div class="card"><div class="card-header">🗓️ Roster link (shift calendar)</div><div class="card-body">' +
+      (!t.key
+        ? '<p class="mb-2">Your shift calendar on SharePoint can send your upcoming shifts here, so you don\'t have to enter them. Only your own shifts are sent.</p>' +
+          '<button type="button" class="btn btn-primary" id="rlOn">Turn on roster link</button>'
+        : (!t.mine ? '<div class="alert alert-warning small">The roster link is set up for <b>' + esc(t.who || 'another manager') + '</b>. Turning it on again ties it to you.</div>' : '') +
+          '<p class="mb-2">' + (t.last_seen ? '✅ Last update from your roster <b>' + esc(ago(t.last_seen)) + '</b>' + (t.last_count ? ' (' + plural(+t.last_count, 'shift') + ' in the next fortnight)' : '')
+                                           : '⏳ <b>Waiting for your roster.</b> Open the shift calendar once after pasting the code.') + '</p>' +
+          '<p class="small mb-1">In the shift calendar page (<code>index.aspx</code>), find <code>const KIPPA_CREW</code> and replace it with:</p>' +
+          '<pre class="small p-2 mb-2" style="background:#F7F6F2;border:1px solid var(--qr-line);border-radius:.4rem;white-space:pre-wrap;word-break:break-all">' + esc(rosterCode(t.key)) + '</pre>' +
+          '<div class="d-flex gap-2 flex-wrap mb-2"><button type="button" class="btn btn-primary btn-sm" id="rlCopy">Copy</button>' +
+          '<button type="button" class="btn btn-outline-secondary btn-sm" id="rlNew">Make a new key</button>' +
+          '<button type="button" class="btn btn-outline-danger btn-sm" id="rlOff">Turn off</button></div>' +
+          '<p class="small text-muted mb-0">Each time the shift calendar is opened it sends your next two weeks. Shifts are 8 h 25 min, or 9 h for VOCs, Summatives and special test trains. Anything you change here wins over the roster.</p>') +
+      '</div></div>';
+    var on1 = qs('#rlOn', host), nw = qs('#rlNew', host), off = qs('#rlOff', host), cp = qs('#rlCopy', host);
+    if (on1) on1.addEventListener('click', async function () { try { await call('roster_link_set', { p_on: true }); paintRosterLink(); } catch (err) { errToast(err); } });
+    if (cp) cp.addEventListener('click', function () { copyText(rosterCode(t.key)); });
+    if (nw) nw.addEventListener('click', async function () {
+      if (!(await confirmSheet('Make a new roster key?', '<p>Your shift calendar will stop sending shifts until you paste the new code into it.</p>', 'Make new key', true))) return;
+      try { await call('roster_link_set', { p_on: true }); toast('New key made — paste the new code into the shift calendar'); paintRosterLink(); } catch (err) { errToast(err); }
+    });
+    if (off) off.addEventListener('click', async function () {
+      if (!(await confirmSheet('Turn off the roster link?', '<p>Upcoming shifts that came from the roster are removed. Shifts you entered yourself stay.</p>', 'Turn off', true))) return;
+      try { await call('roster_link_set', { p_on: false }); toast('Roster link off'); viewShifts(); } catch (err) { errToast(err); }
+    });
+  }
+  function shiftSheet(x) {
+    var w = sheet({ title: x ? 'Edit shift' : 'Add a shift',
+      body: '<form id="shForm" class="row g-3">' +
+        '<div class="col-12"><label class="form-label" for="shDate">Date</label><input class="form-control" type="date" id="shDate" required value="' + esc(x ? isoDate(x.starts_at) : addDays(brisToday(), 1)) + '"></div>' +
+        '<div class="col-6"><label class="form-label" for="shStart">Start</label><input class="form-control" type="time" id="shStart" required value="' + esc(x ? isoTime(x.starts_at) : '06:00') + '"></div>' +
+        '<div class="col-6"><label class="form-label" for="shEnd">Finish</label><input class="form-control" type="time" id="shEnd" required value="' + esc(x ? isoTime(x.ends_at) : '14:00') + '"></div>' +
+        '<div class="col-12 form-text mt-1">If the finish is earlier than the start, it\'s treated as the next morning.</div>' +
+        '<div class="col-12"><label class="form-label" for="shKind">Shift</label><select class="form-select" id="shKind">' + kindOptions(x ? x.kind : 'audits') + '</select></div>' +
+        (x && x.source === 'roster' ? '<div class="col-12 small text-muted">This shift came from your roster. Changing it here makes it yours; Remove hides it even if the roster still has it.</div>' : '') +
+        '<div class="col-12"><label class="form-label" for="shNote">Note <span class="text-muted">(only you see this)</span></label><input class="form-control" id="shNote" maxlength="200" value="' + esc(x && x.note || '') + '"></div></form>',
+      foot: (x ? '<button class="btn btn-outline-danger" id="shDel">' + (x.source === 'roster' ? 'Remove' : 'Delete') + '</button>' : '<button class="btn btn-outline-secondary" data-close>Cancel</button>') + '<button class="btn btn-primary" id="shSave">Save</button>' });
+    qs('#shSave', w).addEventListener('click', async function () {
+      if (!qs('#shForm', w).reportValidity()) return;
+      var r = shiftRange(qs('#shDate', w).value, qs('#shStart', w).value, qs('#shEnd', w).value);
+      try { await call('save_shift', { p_starts: r[0], p_ends: r[1], p_kind: qs('#shKind', w).value, p_note: qs('#shNote', w).value.trim() || null, p_id: x ? x.id : null });
+            closeSheet(); toast('Shift saved'); pulse(); viewShifts(); }
+      catch (err) { errToast(err); }
+    });
+    var del = qs('#shDel', w);
+    if (del) del.addEventListener('click', async function () {
+      try { await call('delete_shift', { p_id: x.id }); closeSheet(); toast('Shift deleted'); pulse(); viewShifts(); } catch (err) { errToast(err); }
     });
   }
 

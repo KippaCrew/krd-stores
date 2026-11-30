@@ -4,7 +4,7 @@
 (function (global) {
   'use strict';
 
-  var KEY = 'krd_demo_v9';
+  var KEY = 'krd_demo_v11';
   var memory = null;
   var fileMem = {};   // demo attachments live in memory only (phone storage is too small for PDFs)
   var imgMem = {};    // demo item photos, same reason
@@ -93,7 +93,12 @@
           status: 'done', reply: 'Great idea — a second microwave is ordered and arriving next week.', shared: true, replied_on: new Date(t0 - 2 * 86400000).toISOString().slice(0, 10) },
         { id: 2, body: 'Sunscreen keeps running out on weekends. Maybe keep a spare box in the TOI office?', category: 'stores', created_on: new Date(t0 - 86400000).toISOString().slice(0, 10), status: 'new', reply: null, shared: false, replied_on: null }
       ],
-      nextSug: 3, sugLimits: {}
+      nextSug: 3, sugLimits: {},
+      shifts: [
+        { id: 1, staff_id: admin.id, starts_at: new Date(t0 - 3 * 3600000).toISOString(), ends_at: new Date(t0 + 5 * 3600000).toISOString(), kind: 'coverage', note: null, source: 'roster' },
+        { id: 2, staff_id: admin.id, starts_at: new Date(t0 + 21 * 3600000).toISOString(), ends_at: new Date(t0 + 29 * 3600000).toISOString(), kind: 'assessment', note: null, source: 'roster' }
+      ],
+      nextShift: 3, phones: (function () { var p = {}; p[admin.id] = '0400 000 000'; return p; })()
     };
   }
 
@@ -256,6 +261,21 @@
     db.uniforms.push(u);
     return { ok: true, ticket: u.id, new: true, matched: !!st };
   }
+
+  // ---- TOI on duty (mirror of schema.sql) ----
+  function todayKeyB() { return new Date().toLocaleDateString('en-CA', { timeZone: 'Australia/Brisbane' }); }
+  function addDaysKey(k, d) { var x = new Date(k + 'T12:00:00+10:00'); x.setUTCDate(x.getUTCDate() + d); return x.toLocaleDateString('en-CA', { timeZone: 'Australia/Brisbane' }); }
+  function toiLabel(k) { return k === 'coverage' ? 'Coverage' : k === 'test_train' ? 'Test train' : k === 'assessment' ? 'Assessment' : 'Audits / Routes'; }
+  function toiNow(db) {
+    var n = Date.now(), mgr = function (id) { return db.staff.find(function (s) { return s.id === id && s.active && s.role === 'admin'; }); };
+    var live = db.shifts.filter(function (t) { return !t.hidden; });
+    var tmr2 = new Date(addDaysKey(todayKeyB(), 2) + 'T00:00:00+10:00');
+    var on = live.filter(function (t) { return mgr(t.staff_id) && new Date(t.starts_at) <= n && new Date(t.ends_at) > n; })
+      .sort(function (a, b) { return a.starts_at.localeCompare(b.starts_at); })
+      .map(function (t) { return { name: mgr(t.staff_id).name, kind: t.kind, kind_label: toiLabel(t.kind), ends_at: t.ends_at, phone: String(db.phones[t.staff_id] || '').replace(/[^0-9+]/g, '') || null }; });
+    var nx = live.filter(function (t) { return mgr(t.staff_id) && new Date(t.starts_at) > n && new Date(t.starts_at) < tmr2; }).sort(function (a, b) { return a.starts_at.localeCompare(b.starts_at); })[0];
+    return { on: on, next: nx ? { name: mgr(nx.staff_id).name, starts_at: nx.starts_at, kind_label: toiLabel(nx.kind) } : null, now: now() };
+  }
   function stocktakeReport(db, st) {
     var counts = db.counts.filter(function (c) { return c.stocktake_id === st.id; });
     return {
@@ -356,6 +376,7 @@
         whats_new: pendingNotes(db, s).length,
         uniforms_ready: (db.uniforms || []).filter(function (u) { return u.staff_id === s.id && u.status === 'arrived'; }).length,
         uniforms_open: isOfficeRole(s.role) ? uniOpen(db).length : 0,
+        toi: toiNow(db),
         suggestions_new: s.role === 'admin' ? (db.suggestions || []).filter(function (x) { return x.status === 'new'; }).length : 0 };
     },
     change_my_pin: function (db, a) {
@@ -900,6 +921,54 @@
     },
     seen_suggestions: function (db, a) { auth(db, a.p_token, true); db.suggestions.forEach(function (x) { if (x.status === 'new') x.status = 'seen'; }); },
     delete_suggestion: function (db, a) { auth(db, a.p_token, true); db.suggestions = db.suggestions.filter(function (x) { return x.id !== a.p_id; }); },
+    toi_status: function (db, a) { auth(db, a.p_token); return toiNow(db); },
+    my_shifts: function (db, a) {
+      var s = auth(db, a.p_token, true), n = Date.now();
+      return { shifts: db.shifts.filter(function (t) { return t.staff_id === s.id && !t.hidden && new Date(t.ends_at) > n - 86400000; }).sort(function (x, y) { return x.starts_at.localeCompare(y.starts_at); })
+                 .map(function (t) { return { id: t.id, starts_at: t.starts_at, ends_at: t.ends_at, kind: t.kind, kind_label: toiLabel(t.kind), note: t.note, source: t.source,
+                                              now: new Date(t.starts_at) <= n && new Date(t.ends_at) > n }; }),
+               phone: db.phones[s.id] || null };
+    },
+    save_shift: function (db, a) {
+      var s = auth(db, a.p_token, true), st = new Date(a.p_starts), en = new Date(a.p_ends);
+      if (!a.p_starts || !a.p_ends) fail('Start and finish are required.');
+      if (en <= st) fail('The finish must be after the start.');
+      if (en - st > 86400000) fail('A shift can\'t be longer than 24 hours.');
+      if (['coverage', 'test_train', 'assessment', 'audits'].indexOf(a.p_kind) < 0) fail('Choose the shift type.');
+      if (db.shifts.some(function (t) { return t.staff_id === s.id && t.id !== a.p_id && t.source !== 'roster' && !t.hidden && new Date(t.starts_at) < en && new Date(t.ends_at) > st; })) fail('That overlaps another of your shifts.');
+      db.shifts.forEach(function (t) { if (t.staff_id === s.id && t.id !== a.p_id && t.source === 'roster' && new Date(t.starts_at) < en && new Date(t.ends_at) > st) t.hidden = true; });
+      var x;
+      if (a.p_id) { x = db.shifts.find(function (t) { return t.id === a.p_id && t.staff_id === s.id; }); if (!x) fail('That shift no longer exists.'); }
+      else { x = { id: db.nextShift++, staff_id: s.id, source: 'manual' }; db.shifts.push(x); }
+      x.starts_at = st.toISOString(); x.ends_at = en.toISOString(); x.kind = a.p_kind; x.note = a.p_note || null; x.source = 'manual';
+      return { id: x.id };
+    },
+    delete_shift: function (db, a) {
+      var s = auth(db, a.p_token, true);
+      db.shifts.forEach(function (t) { if (t.id === a.p_id && t.staff_id === s.id && t.source === 'roster') t.hidden = true; });
+      db.shifts = db.shifts.filter(function (t) { return !(t.id === a.p_id && t.staff_id === s.id && t.source !== 'roster'); });
+    },
+    roster_link_info: function (db, a) {
+      var s = auth(db, a.p_token, true);
+      return { key: db.settings.roster_key || '', mine: db.settings.roster_staff_id === s.id, who: staffName(db, db.settings.roster_staff_id), last_seen: db.settings.roster_last_seen || null, last_count: db.settings.roster_last_count || null };
+    },
+    roster_link_set: function (db, a) {
+      var s = auth(db, a.p_token, true), k = 'krd_';
+      for (var i = 0; i < 48; i++) k += '0123456789abcdef'[Math.random() * 16 | 0];
+      db.settings.roster_key = a.p_on ? k : ''; db.settings.roster_staff_id = a.p_on ? s.id : '';
+      if (!a.p_on) db.shifts = db.shifts.filter(function (t) { return !(t.source === 'roster' && new Date(t.starts_at) > Date.now()); });
+      return F.roster_link_info(db, a);
+    },
+    end_shift_now: function (db, a) {
+      var s = auth(db, a.p_token, true), n = Date.now();
+      db.shifts = db.shifts.filter(function (t) { return !(t.staff_id === s.id && t.source !== 'roster' && new Date(t.starts_at) > n - 60000 && new Date(t.starts_at) <= n && new Date(t.ends_at) > n); });
+      db.shifts.forEach(function (t) { if (t.staff_id === s.id && !t.hidden && new Date(t.starts_at) <= n && new Date(t.ends_at) > n) { t.ends_at = now(); t.source = 'manual'; } });
+    },
+    save_my_phone: function (db, a) {
+      var s = auth(db, a.p_token, true), v = String(a.p_phone || '').trim();
+      if (v && (!/^[0-9+() -]{8,20}$/.test(v) || v.replace(/[^0-9]/g, '').length < 8)) fail('That doesn\'t look like a phone number.');
+      db.phones[s.id] = v || null;
+    },
     send_message: function (db, a) {
       var s = auth(db, a.p_token), body = String(a.p_body || '').trim();
       if (!body) fail('Message is empty.');
