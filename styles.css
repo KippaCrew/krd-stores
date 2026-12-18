@@ -456,3 +456,15 @@ details > summary { cursor: pointer; color: var(--qr-light-blue); font-weight: 7
 .cmt-body { white-space: pre-wrap; overflow-wrap: anywhere; }
 .cmt-form { display: flex; gap: .5rem; align-items: flex-end; }
 .cmt-form textarea { resize: vertical; min-height: 46px; }
+
+/* ---------- Shift entry: day picker ---------- */
+.day-grid { display: grid; margin-bottom: .5rem; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: .3rem; }
+.dg-h { text-align: center; font-size: .8rem; font-weight: 700; color: var(--qr-ink-soft); }
+.dg { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 48px; padding: .1rem; border: 2px solid var(--qr-line); border-radius: .5rem; background: #fff; color: var(--qr-ink); font-size: 1rem; line-height: 1.1; }
+.dg .dg-m { font-size: .65rem; font-weight: 700; color: var(--qr-ink-soft); text-transform: uppercase; }
+.dg.today { border-color: var(--qr-light-blue); }
+.dg.on { background: var(--qr-light-blue); border-color: var(--qr-light-blue); color: #fff; }
+.dg.on .dg-m { color: #fff; }
+.dg.has::after { content: ''; position: absolute; bottom: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--qr-yellow); border: 1px solid #000; }
+.dg:disabled { opacity: .35; }
+.dg:focus-visible { outline: 3px solid var(--qr-yellow); outline-offset: 1px; }
