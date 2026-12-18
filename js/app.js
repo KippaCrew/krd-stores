@@ -2012,13 +2012,66 @@
     if (new Date(e) <= new Date(s)) e = brisIso(addDays(date, 1), finish);
     return [s, e];
   }
-  function kindOptions(sel) { return TOI_KINDS.map(function (k) { return '<option value="' + k[0] + '"' + (k[0] === sel ? ' selected' : '') + '>' + k[1] + '</option>'; }).join(''); }
+  // ----- Shift entry: pick a type, pick a length, tap the days -----
+  var SHIFT_LENS = [['std', '8h 25m', 505], ['long', '9h', 540], ['custom', 'Custom', null]];
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function addMinsHM(hm, mins) { var p = hm.split(':'), t = ((+p[0]) * 60 + (+p[1]) + mins) % 1440; return pad2(Math.floor(t / 60)) + ':' + pad2(t % 60); }
+  function lenMins(k) { var f = SHIFT_LENS.find(function (l) { return l[0] === k; }); return f ? f[2] : null; }
+  function chipBtn(grp, v, label, on) { return '<button type="button" class="chip' + (on ? ' active' : '') + '" data-' + grp + '="' + v + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(label) + '</button>'; }
+  // Work out type / length / times for an existing shift (so Edit opens on the right chips)
+  function shiftState(x) {
+    var st = { kind: x.kind, start: isoTime(x.starts_at), end: isoTime(x.ends_at), lenTouched: true };
+    var mins = Math.round((new Date(x.ends_at) - new Date(x.starts_at)) / 60000);
+    st.len = mins === 505 ? 'std' : mins === 540 ? 'long' : 'custom';
+    return st;
+  }
+  // Type + length + start/finish. In "now" mode the start is fixed to the current time.
+  function shiftControls(st, nowMode) {
+    var pf = nowMode ? 'now' : 'sh';   // unique ids: the on-duty card and the Add sheet can be on screen together
+    return '<label class="form-label mb-1">Shift type</label>' +
+      '<div class="chips wrap mb-1" data-grp="kind">' + TOI_KINDS.map(function (k) { return chipBtn('k', k[0], k[1], st.kind === k[0]); }).join('') + '</div>' +
+      '<div class="form-text mb-3 mt-1">VOCs and Summatives are <b>Assessment</b>. Any other shift shows to the crew as Audits / Routes.</div>' +
+      '<label class="form-label mb-1">Length</label>' +
+      '<div class="chips wrap mb-3" data-grp="len">' + SHIFT_LENS.map(function (l) { return chipBtn('l', l[0], l[1], st.len === l[0]); }).join('') + '</div>' +
+      '<div class="row g-2 mb-1"><div class="col-6"><label class="form-label" for="' + pf + 'Start">' + (nowMode ? 'Start (now)' : 'Start') + '</label>' +
+        '<input class="form-control" type="time" id="' + pf + 'Start" data-f="start" required' + (nowMode ? ' disabled' : '') + ' value="' + esc(st.start) + '"></div>' +
+      '<div class="col-6"><label class="form-label" for="' + pf + 'End">Finish</label><input class="form-control" type="time" id="' + pf + 'End" data-f="end" required value="' + esc(st.end || '') + '"></div></div>' +
+      '<div class="form-text mb-3" data-f="note"></div>';
+  }
+  // Wire the chips and time boxes to the state object; onChange runs after every change
+  function bindShiftControls(root, st, onChange) {
+    function refresh() {
+      var m = lenMins(st.len);
+      if (m != null) st.end = addMinsHM(st.start, m);
+      qsa('[data-k]', root).forEach(function (b) { var on = b.getAttribute('data-k') === st.kind; b.classList.toggle('active', on); b.setAttribute('aria-pressed', on); });
+      qsa('[data-l]', root).forEach(function (b) { var on = b.getAttribute('data-l') === st.len; b.classList.toggle('active', on); b.setAttribute('aria-pressed', on); });
+      var se = qs('[data-f="start"]', root), ee = qs('[data-f="end"]', root);
+      if (!se.disabled) se.value = st.start;
+      ee.value = st.end || ''; ee.readOnly = st.len !== 'custom';
+      var nx = st.end && st.start && st.end <= st.start;
+      qs('[data-f="note"]', root).textContent = st.len === 'custom' ? 'Set any start and finish. A finish earlier than the start means the next morning.' : (nx ? 'Finishes the next morning.' : '');
+      if (onChange) onChange();
+    }
+    on(root, 'click', '[data-k]', function (e, b) {
+      st.kind = b.getAttribute('data-k');
+      if (!st.lenTouched && st.len !== 'custom') st.len = st.kind === 'assessment' ? 'long' : 'std';   // Assessments are 9 hours
+      refresh();
+    });
+    on(root, 'click', '[data-l]', function (e, b) { st.len = b.getAttribute('data-l'); st.lenTouched = true; refresh(); });
+    qs('[data-f="start"]', root).addEventListener('input', function (e) { st.start = e.target.value; refresh(); });
+    qs('[data-f="end"]', root).addEventListener('input', function (e) { st.end = e.target.value; refresh(); });
+    refresh();
+  }
+  function shiftPref() { return LS.get('shiftPref', null) || {}; }
+  function rememberShift(st) { LS.set('shiftPref', { kind: st.kind, len: st.len, start: st.start, end: st.end }); }
+
 
   async function viewShifts() {
     loading();
     var d = await call('my_shifts');
     var cur = d.shifts.find(function (x) { return x.now; });
     var upcoming = d.shifts.filter(function (x) { return !x.now && new Date(x.ends_at) > new Date(); });
+    var pf = shiftPref(), nowSt = { kind: pf.kind || 'audits', len: pf.len === 'long' ? 'long' : 'std', start: brisNowTime(), end: '', lenTouched: !!pf.len };
     render('<div class="page-title"><h4>My shifts</h4></div>' +
       '<p class="small text-muted">Everyone sees a <b>TOI on duty</b> card with a <b>Call TOI</b> button while you\'re on a shift. Coverage, Test train and Assessment show by name, and any other shift shows as <b>Audits / Routes</b>. When you\'re off duty, the button disappears.</p>' +
       '<div class="card mb-3"><div class="card-header">📞 Your phone number</div><div class="card-body">' +
@@ -2030,11 +2083,9 @@
           '<div class="small text-muted mb-2">Until ' + esc(shiftWhen(cur.ends_at)) + '</div>' +
           (cur.source === 'roster' ? '<div class="small text-muted mb-2">From your roster. Going off duty early or changing it here overrides the roster.</div>' : '') +
           '<div class="d-flex gap-2"><button class="btn btn-outline-secondary" data-edit="' + cur.id + '">Change</button><button class="btn btn-dark flex-grow-1" id="shOff">Go off duty now</button></div></div></div>'
-        : '<div class="card mb-3"><div class="card-header">On duty now</div><div class="card-body"><div class="row g-2">' +
-          '<div class="col-7"><label class="form-label" for="nowKind">Shift</label><select class="form-select" id="nowKind">' + kindOptions('audits') + '</select></div>' +
-          '<div class="col-5"><label class="form-label" for="nowEnd">Until</label><input class="form-control" type="time" id="nowEnd" value="' + esc(isoTime(new Date(Date.now() + 8 * 3600000).toISOString())) + '"></div>' +
-          '<div class="col-12"><button class="btn btn-primary w-100" id="shOn">Go on duty now</button></div></div></div></div>') +
-      '<div class="d-flex justify-content-between align-items-center"><div class="section-title mb-0">Coming up</div><button class="btn btn-sm btn-outline-primary" id="shAdd">+ Add shift</button></div>' +
+        : '<div class="card mb-3"><div class="card-header">On duty now</div><div class="card-body" id="nowBox">' + shiftControls(nowSt, true) +
+          '<button class="btn btn-primary w-100" id="shOn">Go on duty now</button></div></div>') +
+      '<div class="d-flex justify-content-between align-items-center"><div class="section-title mb-0">Coming up</div><button class="btn btn-sm btn-primary" id="shAdd">+ Add shifts</button></div>' +
       '<div class="mt-2">' + (upcoming.length ? upcoming.map(function (x) {
         return '<div class="list-row" style="border:1px solid var(--qr-line);border-radius:.5rem;margin-bottom:.5rem"><div class="grow"><div class="ttl">' + esc(fmtDay(x.starts_at)) + ', ' + esc(fmtTime(x.starts_at)) + ' – ' + esc(shiftWhen(x.ends_at).replace('tomorrow ', '')) +
           (dayKey(x.ends_at) !== dayKey(x.starts_at) ? ' <span class="small text-muted">(next day)</span>' : '') + '</div><div class="sub">' + toiKindBadge(x.kind, x.kind_label) + (x.source === 'roster' ? ' <span class="badge bg-light text-dark border">From roster</span>' : '') + (x.note ? ' ' + esc(x.note) : '') + '</div></div>' +
@@ -2047,18 +2098,21 @@
       try { await call('save_my_phone', { p_phone: qs('#shPhone').value }); toast('Phone number saved'); } catch (err) { errToast(err); }
     });
     var on1 = qs('#shOn');
-    if (on1) on1.addEventListener('click', async function () {
-      var end = qs('#nowEnd').value; if (!end) { qs('#nowEnd').focus(); return; }
-      var r = shiftRange(brisToday(), brisNowTime(), end);
-      try { await call('save_shift', { p_starts: new Date().toISOString(), p_ends: r[1], p_kind: qs('#nowKind').value }); toast('You\'re on duty — the crew can now call you'); pulse(); viewShifts(); }
-      catch (err) { errToast(err); }
-    });
+    if (on1) {
+      bindShiftControls(qs('#nowBox'), nowSt, function () { on1.textContent = 'Go on duty now · until ' + (nowSt.end || '–'); });
+      on1.addEventListener('click', async function () {
+        if (!nowSt.end) { qs('#nowEnd').focus(); return; }
+        var r = shiftRange(brisToday(), nowSt.start, nowSt.end);
+        try { await call('save_shift', { p_starts: new Date().toISOString(), p_ends: r[1], p_kind: nowSt.kind }); rememberShift(nowSt); toast('You\'re on duty — the crew can now call you'); pulse(); viewShifts(); }
+        catch (err) { errToast(err); }
+      });
+    }
     var off = qs('#shOff');
     if (off) off.addEventListener('click', async function () {
       try { await call('end_shift_now'); toast('You\'re off duty — the Call TOI button is hidden'); pulse(); viewShifts(); } catch (err) { errToast(err); }
     });
-    qs('#shAdd').addEventListener('click', function () { shiftSheet(null); });
-    on($app, 'click', '[data-edit]', function (e, b) { shiftSheet(d.shifts.find(function (x) { return x.id === +b.getAttribute('data-edit'); })); });
+    qs('#shAdd').addEventListener('click', function () { shiftSheet(null, d.shifts); });
+    on($app, 'click', '[data-edit]', function (e, b) { shiftSheet(d.shifts.find(function (x) { return x.id === +b.getAttribute('data-edit'); }), d.shifts); });
   }
 
   // ----- Roster link (shift calendar on SharePoint -> Kippa Crew) -----
@@ -2102,23 +2156,64 @@
       try { await call('roster_link_set', { p_on: false }); toast('Roster link off'); viewShifts(); } catch (err) { errToast(err); }
     });
   }
-  function shiftSheet(x) {
-    var w = sheet({ title: x ? 'Edit shift' : 'Add a shift',
-      body: '<form id="shForm" class="row g-3">' +
-        '<div class="col-12"><label class="form-label" for="shDate">Date</label><input class="form-control" type="date" id="shDate" required value="' + esc(x ? isoDate(x.starts_at) : addDays(brisToday(), 1)) + '"></div>' +
-        '<div class="col-6"><label class="form-label" for="shStart">Start</label><input class="form-control" type="time" id="shStart" required value="' + esc(x ? isoTime(x.starts_at) : '06:00') + '"></div>' +
-        '<div class="col-6"><label class="form-label" for="shEnd">Finish</label><input class="form-control" type="time" id="shEnd" required value="' + esc(x ? isoTime(x.ends_at) : '14:00') + '"></div>' +
-        '<div class="col-12 form-text mt-1">If the finish is earlier than the start, it\'s treated as the next morning.</div>' +
-        '<div class="col-12"><label class="form-label" for="shKind">Shift</label><select class="form-select" id="shKind">' + kindOptions(x ? x.kind : 'audits') + '</select></div>' +
-        (x && x.source === 'roster' ? '<div class="col-12 small text-muted">This shift came from your roster. Changing it here makes it yours; Remove hides it even if the roster still has it.</div>' : '') +
-        '<div class="col-12"><label class="form-label" for="shNote">Note <span class="text-muted">(only you see this)</span></label><input class="form-control" id="shNote" maxlength="200" value="' + esc(x && x.note || '') + '"></div></form>',
-      foot: (x ? '<button class="btn btn-outline-danger" id="shDel">' + (x.source === 'roster' ? 'Remove' : 'Delete') + '</button>' : '<button class="btn btn-outline-secondary" data-close>Cancel</button>') + '<button class="btn btn-primary" id="shSave">Save</button>' });
-    qs('#shSave', w).addEventListener('click', async function () {
+  // Add shifts (tap several days at once) or edit one
+  function shiftSheet(x, shifts) {
+    var pref = shiftPref();
+    var st = x ? shiftState(x) : { kind: pref.kind || 'audits', len: pref.len || 'std', start: pref.start || '06:00', end: pref.end || '', lenTouched: !!pref.len };
+    var sel = {}, have = {}, MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    (shifts || []).forEach(function (s) { have[dayKey(s.starts_at)] = true; });
+    function gridHtml() {
+      var t = todayKey(), dow = new Date(t + 'T12:00:00Z').getUTCDay(), monday = addDays(t, -((dow + 6) % 7));
+      var h = '<div class="day-grid" role="group" aria-label="Days">' + 'MTWTFSS'.split('').map(function (l) { return '<div class="dg-h" aria-hidden="true">' + l + '</div>'; }).join('');
+      for (var i = 0; i < 28; i++) {
+        var k = addDays(monday, i), n = +k.slice(8), past = k < t;
+        h += '<button type="button" class="dg' + (k === t ? ' today' : '') + (have[k] ? ' has' : '') + (sel[k] ? ' on' : '') + '" data-d="' + k + '"' + (past ? ' disabled' : '') +
+             ' aria-pressed="' + (sel[k] ? 'true' : 'false') + '" aria-label="' + esc(fmtDay(brisIso(k, '12:00')) + (have[k] ? ', already has a shift' : '')) + '">' +
+             (n === 1 || i === 0 ? '<span class="dg-m">' + MON[+k.slice(5, 7) - 1] + '</span>' : '') + '<b>' + n + '</b></button>';
+      }
+      return h + '</div><div class="form-text mt-1">A dot means you already have a shift that day.</div>';
+    }
+    var w = sheet({ title: x ? 'Edit shift' : 'Add shifts',
+      body: '<form id="shForm" onsubmit="return false">' + shiftControls(st, false) +
+        (x ? '<div class="mb-3"><label class="form-label" for="shDate">Date</label><input class="form-control" type="date" id="shDate" required value="' + esc(isoDate(x.starts_at)) + '"></div>'
+           : '<label class="form-label mb-1">Days <span class="fw-normal text-muted">(tap each day you\'re working)</span></label><div id="shGrid" class="mb-3"></div>') +
+        (x && x.source === 'roster' ? '<div class="small text-muted mb-3">This shift came from your roster. Changing it here makes it yours; Remove hides it even if the roster still has it.</div>' : '') +
+        '<label class="form-label" for="shNote">Note <span class="text-muted fw-normal">(only you see this)</span></label><input class="form-control" id="shNote" maxlength="200" value="' + esc(x && x.note || '') + '"></form>',
+      foot: (x ? '<button class="btn btn-outline-danger" id="shDel">' + (x.source === 'roster' ? 'Remove' : 'Delete') + '</button>' : '<button class="btn btn-outline-secondary" data-close>Cancel</button>') +
+        '<button class="btn btn-primary" id="shSave">' + (x ? 'Save' : 'Add shifts') + '</button>' });
+    var save = qs('#shSave', w);
+    function summary() {
+      if (x) return;
+      var n = Object.keys(sel).length, kind = (TOI_KINDS.find(function (k) { return k[0] === st.kind; }) || [])[1];
+      save.disabled = !n;
+      save.textContent = n ? 'Add ' + plural(n, 'shift') + ' · ' + kind + ' · ' + (st.start || '–') + '–' + (st.end || '–') : 'Pick the days';
+    }
+    if (!x) {
+      var paintGrid = function () { qs('#shGrid', w).innerHTML = gridHtml(); summary(); };
+      paintGrid();
+      on(w, 'click', '[data-d]', function (e, b) { var k = b.getAttribute('data-d'); if (sel[k]) delete sel[k]; else sel[k] = true; paintGrid(); });
+    }
+    bindShiftControls(w, st, summary);
+    save.addEventListener('click', async function () {
       if (!qs('#shForm', w).reportValidity()) return;
-      var r = shiftRange(qs('#shDate', w).value, qs('#shStart', w).value, qs('#shEnd', w).value);
-      try { await call('save_shift', { p_starts: r[0], p_ends: r[1], p_kind: qs('#shKind', w).value, p_note: qs('#shNote', w).value.trim() || null, p_id: x ? x.id : null });
-            closeSheet(); toast('Shift saved'); pulse(); viewShifts(); }
-      catch (err) { errToast(err); }
+      var note = qs('#shNote', w).value.trim() || null;
+      save.disabled = true;
+      if (x) {
+        var r = shiftRange(qs('#shDate', w).value, st.start, st.end);
+        try { await call('save_shift', { p_starts: r[0], p_ends: r[1], p_kind: st.kind, p_note: note, p_id: x.id }, { bg: true });
+              rememberShift(st); closeSheet(); toast('Shift saved'); pulse(); viewShifts(); }
+        catch (err) { save.disabled = false; errToast(err); }
+        return;
+      }
+      var days = Object.keys(sel).sort(), ok = 0, fails = [];
+      for (var i = 0; i < days.length; i++) {
+        var rr = shiftRange(days[i], st.start, st.end);
+        try { await call('save_shift', { p_starts: rr[0], p_ends: rr[1], p_kind: st.kind, p_note: note }, { bg: true }); ok++; }
+        catch (err) { fails.push(fmtDay(brisIso(days[i], '12:00')) + ': ' + (err.message || err)); }
+      }
+      rememberShift(st); closeSheet(); pulse(); viewShifts();
+      if (fails.length) toast((ok ? plural(ok, 'shift') + ' added. ' : '') + 'Skipped ' + fails.join('; '), true);
+      else toast(plural(ok, 'shift') + ' added');
     });
     var del = qs('#shDel', w);
     if (del) del.addEventListener('click', async function () {
