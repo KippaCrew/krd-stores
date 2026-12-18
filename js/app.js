@@ -6,7 +6,7 @@
   'use strict';
 
   var api = window.KRDApi;
-  var APP_VERSION = '1.2';
+  var APP_VERSION = '1.3';
   // Changes in this version of the app, offered when writing a "What's New" update.
   var APP_CHANGES = [
     'Uniform orders: when the uniform store sends your order to Kippa Ring, you\'ll get a notification as soon as it arrives',
@@ -14,7 +14,8 @@
     'TOI on duty: the home screen shows when your TOI is on duty, with a Call TOI button to ring them',
     'Report a fault: the orange button on the home screen opens the QR Building Faults page',
     'Suggestion box: share ideas or concerns anonymously under Me → Suggestion box. Your name is never saved with it',
-    'Union chats: RTBU and AFULE members are added to their union\'s chat automatically'
+    'Bulletin Board: replaces chat. Post a bulletin under a category (For sale, Shift swaps, Social & events and more), then comment, like, search and filter. Find it on the Board tab',
+    'Chat and group chats have been removed, along with the union (RTBU / AFULE) option. TOI Broadcasts are still under Board → Broadcasts'
   ];
   var $app = document.getElementById('app');
   var $nav = document.getElementById('bottomNav');
@@ -35,10 +36,9 @@
     me: LS.get('me', null),
     cart: {},                 // itemId -> qty
     items: [],                // last loaded item list
-    pulse: { unread: 0, low: 0, broadcasts: 0, urgent: [] },
+    pulse: { board_new: 0, low: 0, broadcasts: 0, urgent: [] },
     urgentShown: {},          // urgent broadcast ids already popped up this session
     fileCache: {},            // attachment id -> blob URL
-    chatTimer: null,
     viewCleanup: null,
     defaultPin: '0000'
   };
@@ -133,7 +133,7 @@
   var I = {
     take: ico('<path d="M5 8h14l-1.5 11a2 2 0 0 1-2 1.7h-7a2 2 0 0 1-2-1.7z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/>'),
     history: ico('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
-    chat: ico('<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/>'),
+    board: ico('<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8"/><path d="M8 12h8"/><path d="M8 16h5"/>'),
     me: ico('<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>'),
     home: ico('<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/>'),
     stock: ico('<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>'),
@@ -231,7 +231,7 @@
   window.addEventListener('offline', updateOfflineBanner);
 
   // ------------------------------------------------------------------
-  //  Heartbeat (unread messages, low stock)
+  //  Heartbeat (new board posts, broadcasts, low stock)
   // ------------------------------------------------------------------
   async function pulse() {
     if (!S.token || document.hidden) return;
@@ -250,20 +250,20 @@
       { href: '#/take', label: 'Take', icon: I.take, match: /^#\/take/ },
       { href: '#/stock', label: 'Stock', icon: I.stock, match: /^#\/(stock|import)/, dot: S.pulse.low },
       { href: '#/count', label: 'Count', icon: I.count, match: /^#\/count/ },
-      { href: '#/messages', label: 'Messages', icon: I.chat, match: /^#\/(chat|messages|broadcast)/, dot: (S.pulse.unread || 0) + (S.pulse.broadcasts || 0) },
+      { href: '#/board', label: 'Board', icon: I.board, match: /^#\/(board|chat|messages|broadcast)/, dot: (S.pulse.board_new || 0) + (S.pulse.broadcasts || 0) },
       { href: '#/more', label: 'More', icon: I.more, match: /^#\/(more|receive|reports|tracks|staff|settings|share|me|history|whatsnew|uniforms|my-uniforms|suggest|faults|shifts)/, dot: S.pulse.suggestions_new }
     ];
     if (isAdministrator()) return [
       { href: '#/', label: 'Home', icon: I.home, match: /^#\/?$/ },
       { href: '#/take', label: 'Take', icon: I.take, match: /^#\/take/ },
       { href: '#/count', label: 'Count', icon: I.count, match: /^#\/count/ },
-      { href: '#/messages', label: 'Messages', icon: I.chat, match: /^#\/(chat|messages|broadcast)/, dot: (S.pulse.unread || 0) + (S.pulse.broadcasts || 0) },
+      { href: '#/board', label: 'Board', icon: I.board, match: /^#\/(board|chat|messages|broadcast)/, dot: (S.pulse.board_new || 0) + (S.pulse.broadcasts || 0) },
       { href: '#/more', label: 'More', icon: I.more, match: /^#\/(more|receive|staff|share|me|history|whatsnew|uniforms|my-uniforms|suggest|faults|shifts)/ }
     ];
     return [
       { href: '#/take', label: 'Take', icon: I.take, match: /^#\/(take)?\/?$/ },
       { href: '#/history', label: 'My history', icon: I.history, match: /^#\/history/ },
-      { href: '#/messages', label: 'Messages', icon: I.chat, match: /^#\/(chat|messages|broadcast)/, dot: (S.pulse.unread || 0) + (S.pulse.broadcasts || 0) },
+      { href: '#/board', label: 'Board', icon: I.board, match: /^#\/(board|chat|messages|broadcast)/, dot: (S.pulse.board_new || 0) + (S.pulse.broadcasts || 0) },
       { href: '#/me', label: 'Me', icon: I.me, match: /^#\/(me|whatsnew|my-uniforms|suggest|faults|shifts)/, dot: S.pulse.uniforms_ready }
     ];
   }
@@ -288,12 +288,13 @@
     [/^#\/?$/, function () { return isAdmin() ? viewHome() : isAdministrator() ? viewOfficeHome() : viewTake(); }],
     [/^#\/take$/, function () { return viewTake(); }],
     [/^#\/history$/, function () { return viewHistory(); }],
-    [/^#\/messages$/, function () { location.replace(S.pulse.broadcasts || !S.pulse.unread ? '#/broadcasts' : '#/chat'); }],
+    [/^#\/messages$/, function () { location.replace(S.pulse.broadcasts ? '#/broadcasts' : '#/board'); }],
+    [/^#\/board$/, function () { return viewBoard(); }],
+    [/^#\/board\/(\d+)$/, function (m) { return viewBoardPost(+m[1]); }],
     [/^#\/broadcasts$/, function () { return viewBroadcasts(); }],
     [/^#\/broadcasts\/new$/, function () { return viewNewBroadcast(); }],
     [/^#\/broadcast\/(\d+)$/, function (m) { return viewBroadcast(+m[1]); }],
-    [/^#\/chat$/, function () { return viewChatList(); }],
-    [/^#\/chat\/(.+)$/, function (m) { return viewChat(decodeURIComponent(m[1])); }],
+    [/^#\/chat(\/.*)?$/, function () { location.replace('#/board'); }],   // old chat links and notifications land on the board
     [/^#\/me$/, function () { return viewMe(); }],
     [/^#\/whatsnew$/, function () { return viewWhatsNew(); }],
     [/^#\/more$/, function () { return officeOnly(viewMore); }],
@@ -323,6 +324,7 @@
     if (S.viewCleanup) { try { S.viewCleanup(); } catch (_) {} S.viewCleanup = null; }
     if (!qs('.sheet.is-locked')) closeSheet();
     renderNav();
+    if (!/^#\/board/.test(location.hash || '')) BOARD.prev = null;   // so "New" marks reset each time you come back to the board
     if (!S.token || !S.me) { try { await viewSignIn(); } catch (e) { if (e.kind !== 'stale') errToast(e); } return; }
     if (S.me.must_change_pin) { $nav.classList.add('d-none'); viewSetOwnPin(); return; }
     setTimeout(maybeWhatsNew, 600);
@@ -358,7 +360,8 @@
   //  SIGN IN / SETUP
   // ------------------------------------------------------------------
   function signOutLocal() {
-    S.token = null; S.me = null; S.cart = {}; LS.del('token'); LS.del('me'); renderNav();
+    S.token = null; S.me = null; S.cart = {}; LS.del('token'); LS.del('me');
+    BOARD.prev = null; BOARD.cat = null; BOARD.q = ''; BOARD.sorted = false; renderNav();
   }
   function setSession(r) {
     S.token = r.token; S.me = r.me; LS.set('token', r.token); LS.set('me', r.me); LS.set('lastPerson', r.me.id);
@@ -675,7 +678,7 @@
       html += itemRowHtml(i);
     });
     if (!S.items.length) html = '<div class="empty">No items have been set up yet.' + (isAdmin() ? ' <a href="#/stock">Add items</a> or <a href="#/import">import a list</a>.' : '') + '</div>';
-    else if (!list.length) html = '<div class="empty">Nothing matches “' + esc(takeFilter.q) + '”.<br>Can\'t find it? Use <a href="#/chat">Chat</a> to tell the manager.</div>';
+    else if (!list.length) html = '<div class="empty">Nothing matches “' + esc(takeFilter.q) + '”.<br>Can\'t find it? Ask your manager.</div>';
     qs('#itemList').innerHTML = html;
     paintThumbs();
   }
@@ -750,7 +753,7 @@
     });
     render('<div class="page-title"><h4>My history</h4></div>' +
       (pend.length ? '<div class="alert alert-warning">' + plural(pend.length, 'take') + ' saved on this phone, waiting for signal to send.</div>' : '') +
-      '<p class="small text-muted">Made a mistake? You can undo an entry for 15 minutes. After that, message the manager.</p>' +
+      '<p class="small text-muted">Made a mistake? You can undo an entry for 15 minutes. After that, ask the manager.</p>' +
       (html || '<div class="empty">You haven\'t logged anything yet.</div>'));
     on($app, 'click', '[data-undo]', async function (e, b) {
       if (!(await confirmSheet('Undo this entry?', '<p>The items will be put back on the shelf count.</p>', 'Undo', true))) return;
@@ -759,188 +762,229 @@
   }
 
   // ------------------------------------------------------------------
-  //  CHAT
+  //  BULLETIN BOARD
+  //  Everyone can post a bulletin under a category, comment and like.
+  //  Filter by category, search, and hide ones marked "sorted".
   // ------------------------------------------------------------------
-  async function viewChatList() {
+  var BOARD = { cat: null, q: '', sort: 'new', sorted: false, prev: null };
+  var CAT_EMOJI = ['💬', '🎉', '🛒', '🔄', '🔎', '🛠️', '👏', '🚗', '🍔', '⚽', '🎣', '🐶', '📣', '🧰'];
+  function authorBadge(role) {
+    return role === 'admin' ? ' <span class="badge bg-navy">Manager</span>' : role === 'administrator' ? ' <span class="badge bg-info">Administrator</span>' : '';
+  }
+  function catTag(c) { return '<span class="cat-tag">' + esc(c.emoji) + ' ' + esc(c.name) + '</span>'; }
+
+  async function viewBoard() {
     loading();
-    var c = await call('list_conversations');
-    function row(cv, team, group) {
-      var last = cv.last ? ((team || group) && cv.last.who && !cv.last.mine ? cv.last.who.split(' ')[0] + ': ' : (cv.last.mine ? 'You: ' : '')) + cv.last.body
-               : (team ? 'Messages to everyone' : group ? plural(cv.members, 'member') : 'No messages yet');
-      if (group) {
-        return '<a class="list-row" href="#/chat/' + encodeURIComponent(cv.key) + '">' +
-          groupAvatar(cv) +
-          '<div class="grow"><div class="ttl">' + esc(cv.name) + (cv.sys ? ' <span class="badge bg-info">Auto</span>' : '') + '</div>' +
-          '<div class="sub">' + esc(last) + '</div></div>' +
-          '<div class="text-end">' + (cv.last ? '<div class="small text-muted">' + esc(ago(cv.last.at)) + '</div>' : '') +
-          (cv.unread ? '<span class="badge bg-danger">' + cv.unread + '</span>' : '') + '</div></a>';
-      }
-      return '<a class="list-row" href="#/chat/' + encodeURIComponent(cv.key) + '">' +
-        '<span class="avatar' + (team ? ' admin' : (cv.role === 'admin' || cv.role === 'administrator' ? ' admin' : '')) + '">' + (team ? '👥' : esc(initials(cv.name))) + '</span>' +
-        '<div class="grow"><div class="ttl">' + esc(cv.name) + (cv.role === 'admin' || cv.role === 'administrator' ? ' <span class="badge bg-navy">' + roleLabel(cv.role) + '</span>' : '') + '</div>' +
-        '<div class="sub">' + esc(last) + '</div></div>' +
-        '<div class="text-end">' + (cv.last ? '<div class="small text-muted">' + esc(ago(cv.last.at)) + '</div>' : '') +
-        (cv.unread ? '<span class="badge bg-danger">' + cv.unread + '</span>' : '') + '</div></a>';
+    var cats = await call('list_board_categories');
+    if (BOARD.cat && !cats.some(function (c) { return c.id === BOARD.cat; })) BOARD.cat = null;
+    // First time into the board this visit: remember what was new, then clear the badge
+    if (!BOARD.prev) {
+      var seen = null;
+      try { seen = await call('seen_board'); } catch (e) { if (e.kind === 'stale') throw e; }
+      BOARD.prev = (seen && seen.prev) || new Date().toISOString();
+      S.pulse.board_new = 0; renderNav(); pulse();   // clear the badge straight away
     }
-    render(msgTabs('chat') +
-      '<div class="list mb-3">' + row(c.team, true) + '</div>' +
-      '<div class="d-flex justify-content-between align-items-center"><div class="section-title">Groups</div>' +
-        '<button class="btn btn-sm btn-outline-primary" id="newGroup">+ New group</button></div>' +
-      (c.groups.length ? '<div class="list mb-3">' + c.groups.map(function (g) { return row(g, false, true); }).join('') + '</div>'
-                       : '<div class="empty py-3">You\'re not in any groups yet.</div>') +
-      '<div class="section-title">' + (isOffice() ? 'Direct messages' : 'Message a manager or administrator') + '</div>' +
-      (c.people.length ? '<div class="list">' + c.people.map(function (p) { return row(p, false); }).join('') + '</div>' : '<div class="empty">No one to message yet.</div>'));
-    qs('#newGroup').addEventListener('click', function () { groupEditor(null); });
+    var prev = new Date(BOARD.prev).getTime();
+    render(msgTabs('board') +
+      '<button class="btn btn-primary btn-lg w-100 mb-3" id="bNew">＋ New bulletin</button>' +
+      '<div class="search-bar"><input class="form-control" id="bQ" type="search" placeholder="Search bulletins…" aria-label="Search bulletins" autocomplete="off" value="' + esc(BOARD.q) + '"></div>' +
+      '<div class="chips" id="bChips" role="group" aria-label="Categories"></div>' +
+      '<div class="board-tools">' +
+        '<select class="form-select form-select-sm" id="bSort" aria-label="Sort bulletins">' +
+          [['new', 'Newest first'], ['active', 'Most recent activity'], ['liked', 'Most liked']].map(function (o) { return '<option value="' + o[0] + '"' + (BOARD.sort === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') +
+        '</select>' +
+        '<div class="form-check mb-0"><input class="form-check-input" type="checkbox" id="bSorted"' + (BOARD.sorted ? ' checked' : '') + '><label class="form-check-label small" for="bSorted">Show sorted</label></div>' +
+        (isOffice() ? '<button class="btn btn-sm btn-outline-secondary ms-auto" id="bCats">Categories</button>' : '') +
+      '</div>' +
+      '<div id="bList" class="d-flex flex-column gap-2" aria-live="polite"></div><div id="bMore"></div>');
+
+    function paintChips() {
+      qs('#bChips').innerHTML = '<button type="button" class="chip' + (BOARD.cat == null ? ' active' : '') + '" data-c="">All</button>' +
+        cats.map(function (c) { return '<button type="button" class="chip' + (BOARD.cat === c.id ? ' active' : '') + '" data-c="' + c.id + '">' + esc(c.emoji) + ' ' + esc(c.name) + '</button>'; }).join('');
+    }
+    paintChips();
+
+    function card(p) {
+      var isNew = !p.mine && new Date(p.created_at).getTime() > prev;
+      return '<a class="post-card' + (p.pinned ? ' is-pinned' : '') + (p.resolved ? ' is-sorted' : '') + '" href="#/board/' + p.id + '">' +
+        '<div class="post-top">' + catTag(p.category) +
+          (p.pinned ? '<span class="badge bg-warning">📌 Pinned</span>' : '') +
+          (p.resolved ? '<span class="badge bg-success">✓ Sorted</span>' : '') +
+          (isNew ? '<span class="badge bg-danger">New</span>' : '') + '</div>' +
+        '<div class="post-title">' + esc(p.title) + '</div>' +
+        (p.preview ? '<div class="post-snip">' + esc(p.preview) + (p.long ? '…' : '') + '</div>' : '') +
+        '<div class="post-meta">' + esc(p.mine ? 'You' : p.author) + authorBadge(p.author_role) + ' · ' + esc(ago(p.created_at)) +
+          '<span class="ms-auto">' + '👍 ' + p.likes + ' &nbsp;💬 ' + p.comments + '</span></div></a>';
+    }
+    var offset = 0, first = [];
+    function args(off) { return { p_category: BOARD.cat, p_q: BOARD.q || null, p_show_resolved: BOARD.sorted, p_sort: BOARD.sort, p_offset: off }; }
+    async function load(reset) {
+      var r;
+      try { r = await call('list_board_posts', args(reset ? 0 : offset)); } catch (e) { return errToast(e); }
+      var list = qs('#bList'); if (!list) return;
+      if (reset) { offset = 0; first = r.posts; list.innerHTML = ''; }
+      if (reset && !r.posts.length) {
+        var filtered = BOARD.cat != null || BOARD.q || BOARD.sorted;
+        list.innerHTML = '<div class="empty">' + (filtered ? 'No bulletins match.<br><button class="btn btn-sm btn-outline-primary mt-2" id="bClear">Clear filters</button>'
+                                                          : 'Nothing on the board yet.<br>Be the first to post something 👋') + '</div>';
+      } else list.insertAdjacentHTML('beforeend', r.posts.map(card).join(''));
+      offset += r.posts.length;
+      qs('#bMore').innerHTML = r.more ? '<button class="btn btn-outline-primary w-100 mt-3" id="bMoreBtn">Show more</button>' : '';
+    }
+    load(true);
+
+    on($app, 'click', '[data-c]', function (e, b) {
+      BOARD.cat = b.getAttribute('data-c') ? +b.getAttribute('data-c') : null; paintChips(); load(true);
+    });
+    qs('#bQ').addEventListener('input', debounce(function () { BOARD.q = qs('#bQ').value.trim(); load(true); }, 300));
+    qs('#bSort').addEventListener('change', function () { BOARD.sort = qs('#bSort').value; load(true); });
+    qs('#bSorted').addEventListener('change', function () { BOARD.sorted = qs('#bSorted').checked; load(true); });
+    on($app, 'click', '#bMoreBtn', function () { load(false); });
+    on($app, 'click', '#bClear', function () {
+      BOARD.cat = null; BOARD.q = ''; BOARD.sorted = false; qs('#bQ').value = ''; qs('#bSorted').checked = false; paintChips(); load(true);
+    });
+    qs('#bNew').addEventListener('click', function () { postSheet(cats, null, function () { load(true); }); });
+    var bc = qs('#bCats'); if (bc) bc.addEventListener('click', function () { categorySheet(function () { viewBoard(); }); });
+
+    // Pick up new bulletins while the board is open (only the first page, and never while typing or in a sheet)
     var t = setInterval(async function () {
-      if ($sheetHost.innerHTML) return;   // don't redraw under an open sheet
-      try { var n = await call('list_conversations', null, { bg: true }); if (JSON.stringify(n) !== JSON.stringify(c)) viewChatList(); } catch (_) {}
-    }, 12000);
+      if ($sheetHost.innerHTML || document.hidden || offset > 30 || document.activeElement === qs('#bQ')) return;
+      try { var n = await call('list_board_posts', args(0), { bg: true }); if (qs('#bList') && JSON.stringify(n.posts) !== JSON.stringify(first)) load(true); } catch (_) {}
+    }, 20000);
     S.viewCleanup = function () { clearInterval(t); };
   }
 
-  async function viewChat(key) {
-    var c = await call('list_conversations');
-    var isGroup = /^g\d+$/.test(key);
-    var conv = key === 'team' ? c.team : isGroup ? c.groups.find(function (g) { return g.key === key; }) : c.people.find(function (p) { return p.key === key; });
-    if (!conv) { toast('Conversation not found', true); location.hash = '#/chat'; return; }
-    var lastId = 0, lastDay = null;
-    render('<div class="chat-wrap">' +
-      '<div class="chat-head"><a href="#/chat" class="btn btn-sm btn-outline-secondary" aria-label="Back" style="width:40px">' + I.back + '</a>' +
-      (isGroup ? groupAvatar(conv)
-               : '<span class="avatar' + (key === 'team' || conv.role === 'admin' || conv.role === 'administrator' ? ' admin' : '') + '">' + (key === 'team' ? '👥' : esc(initials(conv.name))) + '</span>') +
-      '<div class="flex-grow-1"><div class="fw-bold">' + esc(conv.name) + '</div><div class="small text-muted">' +
-        (key === 'team' ? 'Everyone sees these messages' : isGroup ? plural(conv.members, 'member') + (conv.sys ? ' · automatic' : '') : 'Private conversation') + '</div></div>' +
-      (isGroup ? '<button class="btn btn-sm btn-outline-secondary" id="grpInfo">Info</button>' : '') + '</div>' +
-      '<div class="chat-scroll" id="chatScroll"><div class="empty" id="chatEmpty">No messages yet — say hello 👋</div></div>' +
-      '<form class="chat-input" id="chatForm"><textarea class="form-control" id="chatText" rows="1" maxlength="2000" placeholder="Type a message…" aria-label="Message"></textarea>' +
-      '<button class="btn btn-primary" aria-label="Send" style="width:56px">' + I.send + '</button></form></div>');
-    var box = qs('#chatScroll'), ta = qs('#chatText');
-    function fit() {
-      var wrap = qs('.chat-wrap'); if (!wrap) return;
-      var navH = $nav.classList.contains('d-none') ? 0 : $nav.getBoundingClientRect().height;
-      wrap.style.height = Math.max(260, window.innerHeight - wrap.getBoundingClientRect().top - navH - 12) + 'px';
-    }
-    window.scrollTo(0, 0); fit();
-    window.addEventListener('resize', fit);
-    if (window.visualViewport) window.visualViewport.addEventListener('resize', fit);
-
-    function add(msgs) {
-      if (!msgs.length) return;
-      var empty = qs('#chatEmpty'); if (empty) empty.remove();
-      var nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120 || lastId === 0;
-      var html = '';
-      msgs.forEach(function (m) {
-        if (m.id <= lastId) return;
-        var d = dayKey(m.created_at);
-        if (d !== lastDay) { html += '<div class="day-sep">' + (d === todayKey() ? 'Today' : esc(fmtDay(m.created_at))) + '</div>'; lastDay = d; }
-        html += '<div class="bubble' + (m.mine ? ' mine' : '') + '">' + ((key === 'team' || isGroup) && !m.mine ? '<div class="who">' + esc(m.who) + '</div>' : '') +
-          esc(m.body) + '<div class="at">' + fmtTime(m.created_at) + '</div></div>';
-        lastId = Math.max(lastId, m.id);
-      });
-      box.insertAdjacentHTML('beforeend', html);
-      if (nearBottom) box.scrollTop = box.scrollHeight;
-    }
-    async function poll() { try { add(await call('get_messages', { p_with: key, p_after: lastId }, { bg: true })); } catch (_) {} }
-    var timer = null;
-    S.viewCleanup = function () {
-      clearInterval(timer); window.removeEventListener('resize', fit);
-      if (window.visualViewport) window.visualViewport.removeEventListener('resize', fit);
-    };
-
-    var gi = qs('#grpInfo'); if (gi) gi.addEventListener('click', function () { groupInfoSheet(key); });
-    ta.addEventListener('input', function () { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 120) + 'px'; });
-    ta.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' && !e.shiftKey && window.matchMedia('(pointer:fine)').matches) { e.preventDefault(); qs('#chatForm').requestSubmit(); }
-    });
-    qs('#chatForm').addEventListener('submit', async function (e) {
-      e.preventDefault();
-      var body = ta.value.trim(); if (!body) return;
-      ta.value = ''; ta.style.height = '';
-      try { await call('send_message', { p_to: key, p_body: body }); await poll(); box.scrollTop = box.scrollHeight; }
-      catch (err) { ta.value = body; errToast(err); }
-    });
-    // load the conversation last, so the buttons above work immediately
-    add(await call('get_messages', { p_with: key, p_after: 0 }));
-    pulse();
-    timer = setInterval(poll, 4000);
-  }
-
-  // Icon for a group chat: union logos for RTBU / AFULE, short labels for Drivers / Guards, initials otherwise
-  function groupAvatar(g) {
-    if (g.kind === 'rtbu' || g.kind === 'afule') return '<span class="avatar group union"><img src="icons/chat-' + g.kind + '.png" alt="' + (g.kind === 'rtbu' ? 'RTBU' : 'AFULE') + '"></span>';
-    return '<span class="avatar group' + (g.sys ? ' sys' : '') + '">' + esc(g.sys ? (g.kind === 'driver' ? 'DRV' : 'GRD') : initials(g.name)) + '</span>';
-  }
-
-  // ------------------------------------------------------------------
-  //  GROUP CHATS
-  // ------------------------------------------------------------------
-  async function groupEditor(existing) {
-    var people;
-    try { people = await call('chat_people', null, { bg: true }); } catch (err) { return errToast(err); }
-    var picked = {};
-    if (existing) existing.members.forEach(function (m) { if (!m.me) picked[m.id] = true; });
+  // New bulletin / edit your own
+  function postSheet(cats, existing, done) {
+    var def = existing ? existing.category.id : (BOARD.cat || (cats[0] && cats[0].id));
+    var opts = cats.slice();
+    if (existing && !opts.some(function (c) { return c.id === existing.category.id; })) opts.push(existing.category);   // keep a hidden category on an old post
     var w = sheet({
-      title: existing ? 'Edit group' : 'New group',
-      body: '<label class="form-label" for="gName">Group name</label>' +
-        '<input class="form-control mb-3" id="gName" maxlength="60" placeholder="e.g. Night shift crew" value="' + esc(existing ? existing.name : '') + '">' +
-        '<div class="form-label mb-1">Members <span class="fw-normal text-muted" id="gCount"></span></div>' +
-        '<input class="form-control mb-2" id="gSearch" type="search" placeholder="Search names…">' +
-        '<div class="list" id="gPeople" style="max-height:45vh;overflow:auto"></div>' +
-        '<p class="small text-muted mt-2 mb-0">You\'re added automatically. Only members can see the group.</p>',
-      foot: '<button class="btn btn-outline-secondary" data-close>Cancel</button><button class="btn btn-primary" id="gSave">' + (existing ? 'Save' : 'Create group') + '</button>'
+      title: existing ? 'Edit bulletin' : 'New bulletin',
+      body: '<label class="form-label" for="npCat">Category</label><select class="form-select mb-3" id="npCat">' +
+          opts.map(function (c) { return '<option value="' + c.id + '"' + (c.id === def ? ' selected' : '') + '>' + esc(c.emoji) + ' ' + esc(c.name) + '</option>'; }).join('') + '</select>' +
+        '<label class="form-label" for="npTitle">Title</label><input class="form-control mb-3" id="npTitle" maxlength="120" autocomplete="off" placeholder="e.g. Depot BBQ this Friday" autofocus>' +
+        '<label class="form-label" for="npBody">Details <span class="fw-normal text-muted">(optional)</span></label>' +
+        '<textarea class="form-control" id="npBody" rows="6" maxlength="3000" placeholder="Add the when, where, price or anything people need to know"></textarea>' +
+        '<p class="small text-muted mt-2 mb-0">Everyone at the depot can see this, with your name on it. Keep it friendly and work-appropriate. ' +
+        'For something just for the manager, use the anonymous Suggestion box instead.</p>',
+      foot: '<button class="btn btn-outline-secondary" data-close>Cancel</button><button class="btn btn-primary" id="npSave">' + (existing ? 'Save' : 'Post') + '</button>'
     });
-    function paint() {
-      var q = qs('#gSearch', w).value.toLowerCase();
-      qs('#gPeople', w).innerHTML = people.filter(function (p) { return !q || p.name.toLowerCase().indexOf(q) >= 0; }).map(function (p) {
-        return '<label class="list-row" style="cursor:pointer"><input class="form-check-input flex-none" type="checkbox" data-gp="' + p.id + '"' + (picked[p.id] ? ' checked' : '') + '>' +
-          '<span class="avatar' + (p.role === 'admin' ? ' admin' : '') + '">' + esc(initials(p.name)) + '</span><div class="grow"><div class="ttl">' + esc(p.name) + '</div>' +
-          '<div class="sub">' + esc(posLabel(p.position)) + (p.role !== 'staff' ? ' · ' + roleLabel(p.role) : '') + '</div></div></label>';
-      }).join('') || '<div class="empty">No one found.</div>';
-      var n = Object.keys(picked).length; qs('#gCount', w).textContent = n ? '(' + n + ' selected)' : '';
-    }
-    paint();
-    qs('#gSearch', w).addEventListener('input', paint);
-    on(w, 'change', '[data-gp]', function (e, cb) { if (cb.checked) picked[cb.getAttribute('data-gp')] = true; else delete picked[cb.getAttribute('data-gp')]; paint(); });
-    qs('#gSave', w).addEventListener('click', async function (e) {
-      var name = qs('#gName', w).value.trim(), ids = Object.keys(picked);
-      if (!name) return toast('Give the group a name', true);
-      if (!ids.length) return toast('Tick at least one person', true);
+    if (existing) { qs('#npTitle', w).value = existing.title; qs('#npBody', w).value = existing.body || ''; }
+    qs('#npSave', w).addEventListener('click', async function (e) {
+      var btn = e.currentTarget, title = qs('#npTitle', w).value.trim();
+      if (!title) return toast('Give your bulletin a title', true);
+      btn.disabled = true;
+      try {
+        var r = await call('save_board_post', { p_id: existing ? existing.id : null, p_category: +qs('#npCat', w).value, p_title: title, p_body: qs('#npBody', w).value.trim() }, { bg: true });
+        closeSheet(); toast(existing ? 'Saved' : 'Posted'); if (done) done(r);
+      } catch (err) { btn.disabled = false; errToast(err); }
+    });
+  }
+
+  // One bulletin with its comments
+  async function viewBoardPost(id) {
+    loading();
+    var d;
+    try { d = await call('get_board_post', { p_id: id }); }
+    catch (e) { if (e.kind === 'stale') throw e; toast(e.message, true); location.replace('#/board'); return; }
+    var p = d.post;
+    render('<a href="#/board" class="btn btn-sm btn-outline-secondary mb-3">‹ Board</a>' +
+      '<article class="post-full' + (p.pinned ? ' is-pinned' : '') + '">' +
+        '<div class="post-top">' + catTag(p.category) + (p.pinned ? '<span class="badge bg-warning">📌 Pinned</span>' : '') + (p.resolved ? '<span class="badge bg-success">✓ Sorted</span>' : '') + '</div>' +
+        '<h4 class="post-title mt-2">' + esc(p.title) + '</h4>' +
+        '<div class="post-meta mb-2">' + esc(p.mine ? 'You' : p.author) + authorBadge(p.author_role) + ' · ' + esc(when(p.created_at)) + (p.edited_at ? ' · edited' : '') + '</div>' +
+        (p.body ? '<div class="post-body">' + linkify(p.body) + '</div>' : '') +
+        '<div class="d-flex flex-wrap gap-2 mt-3">' +
+          '<button class="btn btn-sm ' + (p.liked ? 'btn-primary' : 'btn-outline-primary') + '" id="bLike" aria-pressed="' + p.liked + '">👍 <span id="bLikes">' + p.likes + '</span></button>' +
+          (p.can_edit ? '<button class="btn btn-sm btn-outline-secondary" id="bEdit">Edit</button>' : '') +
+          (p.can_remove ? '<button class="btn btn-sm btn-outline-secondary" id="bResolve">' + (p.resolved ? 'Re-open' : 'Mark as sorted') + '</button>' : '') +
+          (p.can_pin ? '<button class="btn btn-sm btn-outline-secondary" id="bPin">' + (p.pinned ? 'Unpin' : '📌 Pin to top') + '</button>' : '') +
+          (p.can_remove ? '<button class="btn btn-sm btn-outline-danger ms-auto" id="bDel">Delete</button>' : '') +
+        '</div>' +
+      '</article>' +
+      '<div class="section-title mt-4">' + plural(d.comments.length, 'comment') + '</div>' +
+      (d.comments.length ? '<div class="d-flex flex-column gap-2 mb-3">' + d.comments.map(function (c) {
+        return '<div class="cmt' + (c.mine ? ' mine' : '') + '"><span class="avatar' + (c.author_role !== 'staff' ? ' admin' : '') + '">' + esc(initials(c.author)) + '</span>' +
+          '<div class="grow"><div class="cmt-head"><b>' + esc(c.mine ? 'You' : c.author) + '</b>' + authorBadge(c.author_role) + ' <span class="text-muted small">· ' + esc(ago(c.created_at)) + '</span>' +
+          (c.can_remove ? '<button class="btn btn-link btn-sm text-danger p-0 ms-auto" data-delc="' + c.id + '" aria-label="Delete comment">Delete</button>' : '') + '</div>' +
+          '<div class="cmt-body">' + linkify(c.body) + '</div></div></div>';
+      }).join('') + '</div>' : '<div class="empty py-3">No comments yet.</div>') +
+      '<form class="cmt-form" id="cForm"><textarea class="form-control" id="cText" rows="2" maxlength="1000" placeholder="Write a comment…" aria-label="Write a comment"></textarea>' +
+        '<button class="btn btn-primary" id="cSend" type="submit">Send</button></form>');
+
+    qs('#bLike').addEventListener('click', async function () {
+      try { var r = await call('like_board_post', { p_id: id }); var b = qs('#bLike'); qs('#bLikes').textContent = r.likes; b.className = 'btn btn-sm ' + (r.liked ? 'btn-primary' : 'btn-outline-primary'); b.setAttribute('aria-pressed', r.liked); }
+      catch (err) { errToast(err); }
+    });
+    var ed = qs('#bEdit'); if (ed) ed.addEventListener('click', async function () {
+      try { var cats = await call('list_board_categories'); postSheet(cats, p, function () { viewBoardPost(id); }); } catch (err) { errToast(err); }
+    });
+    var rs = qs('#bResolve'); if (rs) rs.addEventListener('click', async function () {
+      try { await call('resolve_board_post', { p_id: id, p_on: !p.resolved }); toast(p.resolved ? 'Re-opened' : 'Marked as sorted'); viewBoardPost(id); } catch (err) { errToast(err); }
+    });
+    var pn = qs('#bPin'); if (pn) pn.addEventListener('click', async function () {
+      try { await call('pin_board_post', { p_id: id, p_on: !p.pinned }); toast(p.pinned ? 'Unpinned' : 'Pinned to the top'); viewBoardPost(id); } catch (err) { errToast(err); }
+    });
+    var dl = qs('#bDel'); if (dl) dl.addEventListener('click', async function () {
+      if (!(await confirmSheet('Delete this bulletin?', '<p>It disappears for everyone, along with its comments.</p>', 'Delete', true))) return;
+      try { await call('delete_board_post', { p_id: id }, { bg: true }); toast('Deleted'); location.hash = '#/board'; } catch (err) { errToast(err); }
+    });
+    on($app, 'click', '[data-delc]', async function (e, b) {
+      if (!(await confirmSheet('Delete this comment?', '', 'Delete', true))) return;
+      try { await call('delete_board_comment', { p_id: +b.getAttribute('data-delc') }, { bg: true }); viewBoardPost(id); } catch (err) { errToast(err); }
+    });
+    qs('#cForm').addEventListener('submit', async function (e) {
+      e.preventDefault();
+      var body = qs('#cText').value.trim(); if (!body) return;
+      qs('#cSend').disabled = true;
+      try { await call('add_board_comment', { p_post: id, p_body: body }, { bg: true }); await viewBoardPost(id); window.scrollTo(0, document.body.scrollHeight); }
+      catch (err) { var s = qs('#cSend'); if (s) s.disabled = false; errToast(err); }
+    });
+  }
+
+  // Manager / Administrator: add, rename, hide or delete categories
+  async function categorySheet(done) {
+    var cats;
+    try { cats = await call('list_board_categories', { p_all: true }, { bg: true }); } catch (err) { return errToast(err); }
+    var w = sheet({
+      title: 'Board categories',
+      body: '<p class="small text-muted">These are the categories people choose from when they post. A category that has posts can be hidden but not deleted.</p>' +
+        '<div class="list mb-3">' + cats.map(function (c) {
+          return '<div class="list-row" style="cursor:default"><span style="font-size:1.4rem">' + esc(c.emoji) + '</span>' +
+            '<div class="grow"><div class="ttl">' + esc(c.name) + (c.active ? '' : ' <span class="badge bg-secondary">Hidden</span>') + '</div><div class="sub">' + plural(c.posts, 'bulletin') + '</div></div>' +
+            '<button class="btn btn-sm btn-outline-secondary" data-ce="' + c.id + '">Edit</button></div>';
+        }).join('') + '</div>' +
+        '<button class="btn btn-outline-primary w-100" id="cAdd">＋ Add a category</button>',
+      foot: '<button class="btn btn-primary" data-close>Done</button>',
+      onClose: function () { if (done) done(); }
+    });
+    on(w, 'click', '[data-ce]', function (e, b) { categoryEditor(cats.find(function (c) { return c.id === +b.getAttribute('data-ce'); }), done); });
+    qs('#cAdd', w).addEventListener('click', function () { categoryEditor(null, done); });
+  }
+  function categoryEditor(c, done) {
+    var w = sheet({
+      title: c ? 'Edit category' : 'New category',
+      body: '<label class="form-label" for="ceName">Name</label><input class="form-control mb-3" id="ceName" maxlength="30" autocomplete="off" placeholder="e.g. Carpool" autofocus>' +
+        '<label class="form-label" for="ceEmoji">Emoji</label><input class="form-control mb-2" id="ceEmoji" maxlength="8" autocomplete="off" style="max-width:6rem">' +
+        '<div class="d-flex flex-wrap gap-1 mb-3">' + CAT_EMOJI.map(function (e) { return '<button type="button" class="btn btn-sm btn-outline-secondary" data-em="' + e + '" style="font-size:1.2rem">' + e + '</button>'; }).join('') + '</div>' +
+        (c ? '<div class="form-check form-switch"><input class="form-check-input" type="checkbox" role="switch" id="ceActive"' + (c.active ? ' checked' : '') + '><label class="form-check-label" for="ceActive">Show this category</label></div>' : ''),
+      foot: (c && !c.posts ? '<button class="btn btn-outline-danger me-auto" id="ceDel">Delete</button>' : '') +
+        '<button class="btn btn-outline-secondary" id="ceBack">Back</button><button class="btn btn-primary" id="ceSave">Save</button>'
+    });
+    qs('#ceName', w).value = c ? c.name : ''; qs('#ceEmoji', w).value = c ? c.emoji : '💬';
+    on(w, 'click', '[data-em]', function (e, b) { qs('#ceEmoji', w).value = b.getAttribute('data-em'); });
+    qs('#ceBack', w).addEventListener('click', function () { categorySheet(done); });
+    qs('#ceSave', w).addEventListener('click', async function (e) {
+      var name = qs('#ceName', w).value.trim(); if (!name) return toast('Give the category a name', true);
       e.currentTarget.disabled = true;
       try {
-        if (existing) { await call('update_group', { p_key: existing.key, p_name: name, p_members: ids }, { bg: true }); closeSheet(); toast('Group updated'); route(); }
-        else { var key = await call('create_group', { p_name: name, p_members: ids }, { bg: true }); closeSheet(); toast('Group created'); location.hash = '#/chat/' + key; }
+        await call('save_board_category', { p_id: c ? c.id : null, p_name: name, p_emoji: qs('#ceEmoji', w).value.trim() || '💬', p_active: c ? qs('#ceActive', w).checked : true }, { bg: true });
+        toast('Saved'); categorySheet(done);
       } catch (err) { e.currentTarget.disabled = false; errToast(err); }
     });
-  }
-
-  async function groupInfoSheet(key) {
-    var g;
-    try { g = await call('group_info', { p_key: key }, { bg: true }); } catch (err) { return errToast(err); }
-    var w = sheet({
-      title: g.name,
-      body: (g.sys ? '<div class="alert alert-info small">' + (g.kind === 'rtbu' || g.kind === 'afule'
-                     ? 'Everyone whose union affiliation is <b>' + unionLabel(g.kind) + '</b> is in this chat automatically. Change it under Staff to move someone.'
-                     : 'Everyone whose position is <b>' + (g.kind === 'driver' ? 'Driver' : 'Guard') + '</b> is in this chat automatically. Change a person\'s position under Staff to move them.') + '</div>'
-                   : '<p class="small text-muted">Made by ' + esc(g.created_by || '—') + '. Only members can see this group.</p>') +
-        '<div class="form-label mb-1">' + plural(g.members.length, 'member') + '</div>' +
-        '<div class="list">' + g.members.map(function (m) {
-          return '<div class="list-row"><span class="avatar' + (m.role === 'admin' ? ' admin' : '') + '">' + esc(initials(m.name)) + '</span><div class="grow"><div class="ttl">' + esc(m.name) + (m.me ? ' (you)' : '') + '</div>' +
-            '<div class="sub">' + esc(posLabel(m.position)) + (m.role !== 'staff' ? ' · ' + roleLabel(m.role) : '') + '</div></div></div>';
-        }).join('') + '</div>',
-      foot: g.sys ? '<button class="btn btn-primary" data-close>Close</button>'
-        : (g.can_manage ? '<button class="btn btn-outline-danger" id="gDel">Delete group</button><button class="btn btn-primary" id="gEdit">Edit name & members</button>' : '') +
-          '<button class="btn btn-outline-secondary" id="gLeave">Leave group</button>'
-    });
-    var ed = qs('#gEdit', w); if (ed) ed.addEventListener('click', function () { groupEditor(g); });
-    var dl = qs('#gDel', w);
-    if (dl) dl.addEventListener('click', async function () {
-      if (!(await confirmSheet('Delete ' + g.name + '?', '<p>The group and its messages disappear for everyone in it.</p>', 'Delete group', true))) return;
-      try { await call('delete_group', { p_key: key }, { bg: true }); toast('Group deleted'); location.hash = '#/chat'; } catch (err) { errToast(err); }
-    });
-    var lv = qs('#gLeave', w);
-    if (lv) lv.addEventListener('click', async function () {
-      if (!(await confirmSheet('Leave ' + g.name + '?', '<p>You won\'t see its messages any more unless someone adds you back.</p>', 'Leave group', true))) return;
-      try { await call('leave_group', { p_key: key }, { bg: true }); toast('You left ' + g.name); location.hash = '#/chat'; } catch (err) { errToast(err); }
+    var dl = qs('#ceDel', w); if (dl) dl.addEventListener('click', async function () {
+      try { await call('delete_board_category', { p_id: c.id }, { bg: true }); toast('Deleted'); categorySheet(done); } catch (err) { errToast(err); }
     });
   }
 
@@ -1636,7 +1680,7 @@
       '<p class="text-muted" style="margin-top:-.5rem">Everyone signs in by tapping their name and entering their 4-digit PIN.</p>' +
       '<div class="list">' + list.filter(function (p) { return p.active; }).map(function (p) {
         return '<button class="list-row" data-p="' + p.id + '"' + (p.active ? '' : ' style="opacity:.55"') + '><span class="avatar' + (p.role === 'admin' ? ' admin' : '') + '">' + esc(initials(p.name)) + '</span>' +
-          '<div class="grow"><div class="ttl">' + esc(p.name) + '</div><div class="sub">' + esc(posLabel(p.position)) + (unionLabel(p.union_affiliation) ? ' · ' + unionLabel(p.union_affiliation) : '') + ' · ' + (p.last_login ? 'Last signed in ' + esc(ago(p.last_login)) : 'Never signed in') + '</div></div>' +
+          '<div class="grow"><div class="ttl">' + esc(p.name) + '</div><div class="sub">' + esc(posLabel(p.position)) + ' · ' + (p.last_login ? 'Last signed in ' + esc(ago(p.last_login)) : 'Never signed in') + '</div></div>' +
           (p.locked ? '<span class="badge bg-danger">Locked</span> ' : '') + (p.active && p.role === 'administrator' ? '<span class="badge bg-info me-1">Administrator</span>' : '') + (p.active && p.must_change_pin ? '<span class="badge bg-warning me-1">New PIN needed</span>' : '') + (p.active && p.role !== 'admin' && p.can_broadcast ? '<span class="badge bg-info me-1">Broadcaster</span>' : '') + (!p.active ? '<span class="badge bg-secondary">Inactive</span>' : p.role === 'admin' ? '<span class="badge bg-navy">Manager</span>' : '') + '</button>';
       }).join('') + '</div>' +
       (list.some(function (p) { return !p.active; }) ? '<details class="mt-3"><summary>Former staff (' + list.filter(function (p) { return !p.active; }).length + ')</summary><div class="list mt-2">' +
@@ -1653,7 +1697,6 @@
     });
   }
   function posLabel(p) { return { driver: 'Driver', guard: 'Guard' }[p] || 'Other'; }
-  function unionLabel(u) { return { rtbu: 'RTBU', afule: 'AFULE' }[u] || ''; }
   function editPerson(p) {
     var isNew = !p; p = p || { name: '', role: 'staff', active: true };
     var w = sheet({
@@ -1662,10 +1705,7 @@
         '<div class="col-12"><label class="form-label" for="pName">Name</label><input class="form-control" id="pName" required value="' + esc(p.name) + '" autocomplete="off"><div class="form-text">As it should appear on the sign-in screen. Use the same first and last name as in TRACKS so uniform orders match.</div></div>' +
         '<div class="col-6"><label class="form-label" for="pPos">Position</label><select class="form-select" id="pPos">' +
           [['driver', 'Driver'], ['guard', 'Guard'], ['other', 'Other']].map(function (o) { return '<option value="' + o[0] + '"' + ((p.position || (isNew ? '' : 'other')) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') +
-          '</select><div class="form-text">Puts them in the Drivers or Guards chat</div></div>' +
-        '<div class="col-6"><label class="form-label" for="pUnion">Union affiliation</label><select class="form-select" id="pUnion">' +
-          [['none', 'None'], ['rtbu', 'RTBU'], ['afule', 'AFULE']].map(function (o) { return '<option value="' + o[0] + '"' + ((p.union_affiliation || 'none') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') +
-          '</select><div class="form-text">Adds them to that union\'s chat</div></div>' +
+          '</select><div class="form-text">Shown on the staff list</div></div>' +
         '<div class="col-6"><label class="form-label" for="pRole">Access</label><select class="form-select" id="pRole"' + (p.id === S.me.id ? ' disabled' : '') + '><option value="staff"' + (p.role === 'staff' ? ' selected' : '') + '>Staff</option><option value="administrator"' + (p.role === 'administrator' ? ' selected' : '') + '>Administrator</option>' + (isAdmin() ? '<option value="admin"' + (p.role === 'admin' ? ' selected' : '') + '>Manager</option>' : '') + '</select></div>' +
         (isNew ? '<div class="col-6"><label class="form-label" for="pPin">Starting PIN</label><input class="form-control" id="pPin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="' + esc(S.defaultPin || '0000') + '" autocomplete="off">' +
           '<div class="form-text">Blank = default PIN</div></div>'
@@ -1685,15 +1725,15 @@
     if (rmv) rmv.addEventListener('click', async function () {
       if (!(await confirmSheet('Remove ' + p.name + '?',
         '<p>Use this when someone leaves Kippa Ring Depot. They will:</p><ul>' +
-        '<li>be signed out straight away and can\'t sign in again</li><li>disappear from the sign-in list, chats and groups</li>' +
+        '<li>be signed out straight away and can\'t sign in again</li><li>disappear from the sign-in list and the bulletin board</li>' +
         '<li>stop counting in broadcast and What\'s New read counts</li></ul>' +
         '<p class="mb-0">Everything they logged stays in your reports and TRACKS history. You can bring them back later from <b>Former staff</b>.</p>', 'Remove', true))) return;
-      try { await call('save_staff', { p_person: { id: p.id, name: p.name, role: p.role, active: false, can_broadcast: p.can_broadcast, position: p.position || 'other', union_affiliation: p.union_affiliation || 'none' } }); toast(p.name + ' removed'); route(); }
+      try { await call('save_staff', { p_person: { id: p.id, name: p.name, role: p.role, active: false, can_broadcast: p.can_broadcast, position: p.position || 'other' } }); toast(p.name + ' removed'); route(); }
       catch (err) { errToast(err); }
     });
     var bk = qs('#pBack', w);
     if (bk) bk.addEventListener('click', async function () {
-      try { await call('save_staff', { p_person: { id: p.id, name: p.name, role: p.role, active: true, can_broadcast: p.can_broadcast, position: p.position || 'other', union_affiliation: p.union_affiliation || 'none' } }); toast(p.name + ' is back — their old PIN still works'); route(); }
+      try { await call('save_staff', { p_person: { id: p.id, name: p.name, role: p.role, active: true, can_broadcast: p.can_broadcast, position: p.position || 'other' } }); toast(p.name + ' is back — their old PIN still works'); route(); }
       catch (err) { errToast(err); }
     });
     // TOI-broadcast permission: Managers decide it, and only for Staff (others already send their own kind)
@@ -1713,7 +1753,7 @@
       if (!qs('#pForm', w).reportValidity()) return;
       var pinEl = qs('#pPin', w), pin = pinEl ? pinEl.value.trim() : '', name = qs('#pName', w).value.trim();
       try {
-        var res = await call('save_staff', { p_person: { id: isNew ? null : p.id, name: name, role: qs('#pRole', w).value, active: qs('#pActive', w).checked, can_broadcast: qs('#pBc', w).checked, position: qs('#pPos', w).value, union_affiliation: qs('#pUnion', w).value, pin: pin || null } });
+        var res = await call('save_staff', { p_person: { id: isNew ? null : p.id, name: name, role: qs('#pRole', w).value, active: qs('#pActive', w).checked, can_broadcast: qs('#pBc', w).checked, position: qs('#pPos', w).value, pin: pin || null } });
         closeSheet();
         if (isNew) {
           sheet({ title: name + ' added', body: '<p>Send <b>' + esc(name) + '</b> the app link and tell them to sign in with:</p><p class="display-5 fw-bold text-center" style="letter-spacing:.3em;color:var(--qr-dark-blue)">' + esc(res.pin || pin) + '</p>' +
@@ -2219,7 +2259,7 @@
     var pushCard = '<div class="card mb-3"><div class="card-header">🔔 Phone notifications</div><div class="card-body">' +
       (api.isDemo ? '<p class="mb-0">Available in the live app.</p>'
        : pc.ready ? '<p class="mb-2">✅ <b>Connected.</b> ' + pc.people_on + ' of ' + pc.people_total + ' people have turned notifications on.</p>' +
-                    '<p class="small text-muted mb-2">Banners go out for new TOI broadcasts, chat messages, and (to managers) items reaching par. Each person turns them on under <b>Me</b>.</p>' +
+                    '<p class="small text-muted mb-2">Banners go out for new TOI broadcasts, uniform pickups, and (to managers) items reaching par. Each person turns them on under <b>Me</b>.</p>' +
                     '<button type="button" class="btn btn-outline-primary btn-sm" id="pushReconnect">Re-check connection</button>'
        : '<p>Not connected yet. First add the <b>kippa-push</b> function in Supabase (see the setup guide), then press:</p>' +
          '<button type="button" class="btn btn-primary" id="pushConnect">Connect notifications</button>') +
@@ -2293,10 +2333,10 @@
   //  TOI BROADCASTS
   // ------------------------------------------------------------------
   function msgTabs(active) {
-    var nb = S.pulse.broadcasts || 0, nc = S.pulse.unread || 0;
-    return '<div class="page-title"><h4>Messages</h4></div>' +
-      '<div class="seg"><a href="#/broadcasts" class="' + (active === 'bc' ? 'active' : '') + '">📣 Broadcasts' + (nb ? ' <span class="badge bg-danger">' + nb + '</span>' : '') + '</a>' +
-      '<a href="#/chat" class="' + (active === 'chat' ? 'active' : '') + '">Chat' + (nc ? ' <span class="badge bg-danger">' + nc + '</span>' : '') + '</a></div>';
+    var nb = S.pulse.broadcasts || 0, nn = S.pulse.board_new || 0;
+    return '<div class="page-title"><h4>Board</h4></div>' +
+      '<div class="seg"><a href="#/board" class="' + (active === 'board' ? 'active' : '') + '">📌 Bulletins' + (nn ? ' <span class="badge bg-danger">' + nn + '</span>' : '') + '</a>' +
+      '<a href="#/broadcasts" class="' + (active === 'bc' ? 'active' : '') + '">📣 Broadcasts' + (nb ? ' <span class="badge bg-danger">' + nb + '</span>' : '') + '</a></div>';
   }
   function fmtSize(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
   function linkify(text) {
@@ -2598,7 +2638,7 @@
     el = document.getElementById('pushPrompt'); if (!el) return;
     var ios = IS_IOS && !isInstalled();
     el.innerHTML = '<div class="alert alert-info d-flex gap-2 align-items-start mb-3"><span style="font-size:1.4rem;line-height:1">🔔</span><div class="flex-grow-1">' +
-      '<b>Get a banner on your phone</b> for new TOI broadcasts and messages' + (isAdmin() ? ' (and low stock)' : '') + '.' +
+      '<b>Get a banner on your phone</b> for new TOI broadcasts and uniform pickups' + (isAdmin() ? ' (and low stock)' : '') + '.' +
       (ios ? '<div class="small mt-1">On iPhone: tap <b>Share</b> → <b>Add to Home Screen</b>, open Kippa Crew from there, then turn this on.</div>' : '') +
       '<div class="d-flex gap-2 mt-2">' + (ios ? '' : '<button class="btn btn-sm btn-primary" id="ppOn">Turn on</button>') +
       '<button class="btn btn-sm btn-outline-secondary" id="ppLater">Not now</button></div></div></div>';
@@ -2621,7 +2661,7 @@
     else if (!pushSupported() && IS_IOS && !isInstalled()) body = '<p class="mb-0">On iPhone, notifications only work from the Home Screen app: tap <b>Share</b> → <b>Add to Home Screen</b>, open Kippa Crew from there, and come back here.</p>';
     else if (!pushSupported()) body = '<p class="mb-0">This browser can\'t show notifications. Use Chrome or Samsung Internet (Android), or the Home Screen app (iPhone).</p>';
     else if (perm === 'denied') body = '<p class="mb-0">Notifications are <b>blocked</b> for this app. Open your phone\'s <b>Settings → Notifications</b> (or the browser\'s site settings), allow Kippa Crew, then come back.</p>';
-    else body = '<p>' + (on1 ? '✅ <b>On</b> for this phone.' : 'Off for this phone.') + ' You\'ll get a banner for new TOI broadcasts and messages' + (isAdmin() ? ', and when stock drops to its par level' : '') + '.</p>' +
+    else body = '<p>' + (on1 ? '✅ <b>On</b> for this phone.' : 'Off for this phone.') + ' You\'ll get a banner for new TOI broadcasts and uniform pickups' + (isAdmin() ? ', and when stock drops to its par level' : '') + '.</p>' +
       '<div class="d-flex gap-2 flex-wrap">' + (on1 ? '<button class="btn btn-outline-primary" id="nTest">Send me a test</button><button class="btn btn-outline-danger" id="nOff">Turn off</button>'
                                                     : '<button class="btn btn-primary" id="nOn">🔔 Turn on notifications</button>') + '</div>';
     return '<div class="card mb-3" id="notifCard"><div class="card-header">🔔 Phone notifications</div><div class="card-body">' + body + '</div></div>';
@@ -2669,7 +2709,7 @@
           '<p class="small text-muted">Everyone sees this as a pop-up the next time they open the app, and taps <b>Got it</b> to close it. It only shows once per person.</p>' +
           '<label class="form-label" for="wnTitle">Title</label><input class="form-control mb-3" id="wnTitle" maxlength="120" value="Update – ' + esc(today) + '">' +
           '<label class="form-label" for="wnPoints">Points <span class="fw-normal text-muted">(one per line)</span></label>' +
-          '<textarea class="form-control mb-2" id="wnPoints" rows="7" placeholder="New: item photos on the Take screen&#10;Fixed: chat badge now clears straight away&#10;Reminder: log everything you take"></textarea>' +
+          '<textarea class="form-control mb-2" id="wnPoints" rows="7" placeholder="New: item photos on the Take screen&#10;Fixed: the unread badge now clears straight away&#10;Reminder: log everything you take"></textarea>' +
           '<div class="d-flex gap-2 flex-wrap"><button class="btn btn-outline-primary" id="wnFill">Fill in this version\'s app changes</button>' +
           '<button class="btn btn-outline-secondary" id="wnPreview">Preview</button><button class="btn btn-primary" id="wnPost">Post to everyone</button></div>' +
         '</div></div>' : '') +

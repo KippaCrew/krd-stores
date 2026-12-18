@@ -4,7 +4,7 @@
 (function (global) {
   'use strict';
 
-  var KEY = 'krd_demo_v11';
+  var KEY = 'krd_demo_v12';
   var memory = null;
   var fileMem = {};   // demo attachments live in memory only (phone storage is too small for PDFs)
   var imgMem = {};    // demo item photos, same reason
@@ -21,8 +21,8 @@
 
   function seed() {
     var admin = { id: uid(), name: 'Manager (demo)', pin: '1234', role: 'admin', active: true, failed: 0, locked_until: null, last_login: null, can_broadcast: true, position: 'other' };
-    var sam = { id: uid(), name: 'Sam Smith', pin: '1111', role: 'staff', active: true, failed: 0, locked_until: null, last_login: null, position: 'driver', union_affiliation: 'rtbu' };
-    var alex = { id: uid(), name: 'Alex Brown', pin: '2222', role: 'staff', active: true, failed: 0, locked_until: null, last_login: null, position: 'guard', union_affiliation: 'afule' };
+    var sam = { id: uid(), name: 'Sam Smith', pin: '1111', role: 'staff', active: true, failed: 0, locked_until: null, last_login: null, position: 'driver' };
+    var alex = { id: uid(), name: 'Alex Brown', pin: '2222', role: 'staff', active: true, failed: 0, locked_until: null, last_login: null, position: 'guard' };
     var pat = { id: uid(), name: 'Pat Admin (demo)', pin: '3333', role: 'administrator', active: true, failed: 0, locked_until: null, last_login: null, position: 'other' };
     var items = [
       ['Sunscreen SPF50+ 1L pump', 'Sun & Bugs', 'bottle', 9, 4, 12],
@@ -55,20 +55,36 @@
     addTx(items[7], sam, 'take', -3, null, 60 * 5);
     addTx(items[2], alex, 'take', -2, 'Track inspection', 90);
     addTx(items[5], sam, 'take', -1, null, 40);
-    var msgs = [
-      { id: 1, sender_id: admin.id, recipient_id: null, body: 'Welcome to Kippa Crew! Log everything you take from the store room here instead of on the paper sheet. Thanks all 👍', created_at: new Date(t0 - 3 * 3600000).toISOString() },
-      { id: 2, sender_id: sam.id, recipient_id: admin.id, body: 'Insect repellent is nearly out on the shelf', created_at: new Date(t0 - 30 * 60000).toISOString() },
-      { id: 3, sender_id: admin.id, recipient_id: null, group_id: 1, body: 'Drivers – new sunscreen pumps are on the top shelf.', created_at: new Date(t0 - 50 * 60000).toISOString() }
+    var bcats = [['General', '💬'], ['Social & events', '🎉'], ['For sale / Wanted', '🛒'], ['Shift swaps', '🔄'], ['Lost & found', '🔎'], ['Tips & gear', '🛠️'], ['Shout-outs', '👏']]
+      .map(function (c, i) { return { id: i + 1, name: c[0], emoji: c[1], sort: (i + 1) * 10, active: true }; });
+    function bp(id, author, cat, title, body, minsAgo, extra) {
+      var at = new Date(t0 - minsAgo * 60000).toISOString();
+      return Object.assign({ id: id, author_id: author.id, category_id: cat, title: title, body: body, pinned: false, resolved: false, deleted: false, created_at: at, edited_at: null, last_activity: at }, extra || {});
+    }
+    var bposts = [
+      bp(1, admin, 1, 'Welcome to the Kippa Crew board', 'This is the place for everything that isn\'t a formal notice: swaps, for sale, social events, tips and shout-outs.\n\nPick a category when you post, and use the chips at the top to see just what you care about. For official notices, see Broadcasts.', 60 * 30, { pinned: true }),
+      bp(2, sam, 2, 'Depot BBQ this Friday after shift', 'Meeting at the picnic tables out the back from 4pm. Sausages and drinks are sorted, bring a plate if you can. Everyone welcome, families too!', 60 * 6),
+      bp(3, alex, 3, 'Selling hi-vis shirts, size L (barely worn)', '3 long-sleeve shirts, washed twice. $10 each or all three for $25. Can bring them in on Monday.', 60 * 20),
+      bp(4, sam, 4, 'Swap: my Saturday early for a Saturday late?', 'Anyone keen to swap a Saturday early for a late on the 12th? Happy to do an extra Sunday in return.', 90),
+      bp(5, alex, 5, 'Found: pair of safety glasses in the store room', 'Clear lens, left on the bench by the battery shelf. Come see me if they\'re yours.', 60 * 3, { resolved: false }),
+      bp(6, pat, 6, 'Tip: laminate the day sheets', 'The laminator in the office works great for the day sheets. Keeps them clean in the truck. Ask me for a lift.', 60 * 50),
+      bp(7, sam, 7, 'Thanks Alex for covering my lunch break', 'Appreciate it mate, owe you a coffee ☕', 60 * 8)
     ];
+    var bcomments = [
+      { id: 1, post_id: 2, author_id: alex.id, body: 'I\'ll bring a big salad 🥗', deleted: false, created_at: new Date(t0 - 5 * 3600000).toISOString() },
+      { id: 2, post_id: 2, author_id: admin.id, body: 'Drinks are on me. See you there!', deleted: false, created_at: new Date(t0 - 4 * 3600000).toISOString() },
+      { id: 3, post_id: 3, author_id: sam.id, body: 'I\'ll take one if the size is right. How long are the sleeves?', deleted: false, created_at: new Date(t0 - 15 * 3600000).toISOString() }
+    ];
+    bposts[1].last_activity = bcomments[1].created_at; bposts[2].last_activity = bcomments[2].created_at;
+    var blikes = [{ post_id: 2, staff_id: alex.id }, { post_id: 2, staff_id: admin.id }, { post_id: 2, staff_id: pat.id }, { post_id: 7, staff_id: alex.id }, { post_id: 1, staff_id: sam.id }];
     return {
       staff: [admin, sam, alex, pat], sessions: {}, items: items, tx: tx, nextTx: id,
-      stocktakes: [], counts: [], msgs: msgs, nextMsg: 4, reads: {},
-      groups: [{ id: 1, name: 'Drivers', kind: 'driver', archived: false }, { id: 2, name: 'Guards', kind: 'guard', archived: false },
-               { id: 3, name: 'RTBU', kind: 'rtbu', archived: false }, { id: 4, name: 'AFULE', kind: 'afule', archived: false }],
-      gmembers: [], nextG: 5, itemImg: {},
+      stocktakes: [], counts: [],
+      bcats: bcats, nextBCat: 8, bposts: bposts, nextBPost: 8, bcomments: bcomments, nextBCmt: 4, blikes: blikes, bseen: {}, epoch: new Date(t0 - 2 * 86400000).toISOString(),
+      itemImg: {},
       notes: [{ id: 1, title: 'Welcome to Kippa Crew', created_by: admin.id, published_at: now(), deleted: false,
                 points: ['Kippa Crew is the new name for the depot app, with a new logo', 'Log anything you take from the store room — no more paper sheet',
-                         'TOI Broadcasts: important notices, with PDFs and photos', 'Group chats, plus automatic Drivers and Guards chats',
+                         'TOI Broadcasts: important notices, with PDFs and photos', 'The Board: post for sale, swaps, social events and more, and filter by category',
                          'Updates like this one will pop up here — tap "Got it" when you\'ve read it'] }],
       noteAcks: [{ note_id: 1, staff_id: admin.id }], nextNote: 2,
       broadcasts: [{ id: 1, sender_id: admin.id, title: 'Welcome to TOI Broadcasts', urgent: false, require_ack: true, published: true, deleted: false,
@@ -125,7 +141,7 @@
   }
   function isOfficeRole(r) { return r === 'admin' || r === 'administrator'; }
   function kindLabel(k) { return k === 'depot' ? 'Depot Announcement' : 'TOI Broadcast'; }
-  function meJson(s) { return { id: s.id, name: s.name, role: s.role, can_broadcast: isOfficeRole(s.role) || !!s.can_broadcast, broadcast_kind: s.role === 'administrator' ? 'depot' : 'toi', must_change_pin: !!s.must_change_pin, position: s.position || 'other', union_affiliation: s.union_affiliation || 'none', union_affiliation: s.union_affiliation || 'none' }; }
+  function meJson(s) { return { id: s.id, name: s.name, role: s.role, can_broadcast: isOfficeRole(s.role) || !!s.can_broadcast, broadcast_kind: s.role === 'administrator' ? 'depot' : 'toi', must_change_pin: !!s.must_change_pin, position: s.position || 'other' }; }
   function defaultPin(db) { return /^\d{4}$/.test(db.settings.default_pin || '') ? db.settings.default_pin : '0000'; }
   function canSend(s) { return isOfficeRole(s.role) || !!s.can_broadcast; }
   function bread(db, bid, sid) { return db.breads.find(function (r) { return r.broadcast_id === bid && r.staff_id === sid; }); }
@@ -183,31 +199,14 @@
     }
   }
   function brisbaneDayStart(dateStr) { return new Date(dateStr + 'T00:00:00+10:00').getTime(); }
-  function canChat(db, me, otherId) {
-    var o = db.staff.find(function (x) { return x.id === otherId && x.active; });
-    return !!o && o.id !== me.id && (isOfficeRole(me.role) || isOfficeRole(o.role));
-  }
-  function inGroup(db, st, gid) {
-    var g = db.groups.find(function (x) { return x.id === gid && !x.archived; }); if (!g) return false;
-    if (g.kind === 'custom') return db.gmembers.some(function (m) { return m.group_id === gid && m.staff_id === st.id; });
-    if (g.kind === 'rtbu' || g.kind === 'afule') return (st.union_affiliation || 'none') === g.kind;
-    return (st.position || 'other') === g.kind;
-  }
-  function groupMembers(db, gid) { return db.staff.filter(function (st) { return st.active && inGroup(db, st, gid); }); }
-  function isTeam(m) { return m.recipient_id == null && m.group_id == null; }
-  function checkConvo(db, me, key) {
-    if (key === 'team') return null;
-    if (/^g\d+$/.test(key)) { var gid = +key.slice(1); if (!inGroup(db, me, gid)) fail('You are not in this group.'); return gid; }
-    if (!canChat(db, me, key)) fail('You cannot message this person.');
-    return null;
-  }
-  function lastRead(db, sid, convo) { return (db.reads[sid] && db.reads[sid][convo]) || 0; }
-  function unreadTotal(db, s) {
-    return db.msgs.filter(function (m) {
-      if (m.group_id != null) return m.sender_id !== s.id && inGroup(db, s, m.group_id) && m.id > lastRead(db, s.id, 'g' + m.group_id);
-      if (m.recipient_id == null) return m.sender_id !== s.id && m.id > lastRead(db, s.id, 'team');
-      return m.recipient_id === s.id && m.id > lastRead(db, s.id, m.sender_id);
-    }).length;
+  function bActive(db, id) { var u = db.staff.find(function (x) { return x.id === id; }); return !!u && u.active; }
+  function boardNew(db, s) {
+    var seen = db.bseen[s.id] || db.epoch;
+    return db.bposts.filter(function (p) { return !p.deleted && p.author_id !== s.id && bActive(db, p.author_id) && p.created_at > seen; }).length +
+           db.bcomments.filter(function (m) {
+             var p = db.bposts.find(function (x) { return x.id === m.post_id; });
+             return !m.deleted && p && !p.deleted && p.author_id === s.id && m.author_id !== s.id && bActive(db, m.author_id) && m.created_at > seen;
+           }).length;
   }
 
   // ---- uniform collections (mirror of schema.sql) ----
@@ -366,7 +365,7 @@
     heartbeat: function (db, a) {
       var s = auth(db, a.p_token);
       var fortnight = Date.now() - 14 * 86400000;
-      return { unread: unreadTotal(db, s), low: s.role === 'admin' ? db.items.filter(function (i) { return i.active && i.par > 0 && i.on_hand <= i.par; }).length : 0,
+      return { board_new: boardNew(db, s), low: s.role === 'admin' ? db.items.filter(function (i) { return i.active && i.par > 0 && i.on_hand <= i.par; }).length : 0,
         broadcasts: liveB(db).filter(function (b) { var r = bread(db, b.id, s.id); return b.sender_id !== s.id && !(r && r.seen_at); }).length,
         urgent: liveB(db).filter(function (b) {
           var r = bread(db, b.id, s.id);
@@ -397,7 +396,7 @@
         if (q < 1 || q > 999) fail('Quantity must be between 1 and 999.');
         var i = itemById(db, l.item_id);
         if (!i || !i.active) fail('An item is no longer available. Refresh and try again.');
-        if (i.max_per_take != null && q > i.max_per_take) fail(i.name + ': max ' + i.max_per_take + ' per take. Message the manager if you need more.');
+        if (i.max_per_take != null && q > i.max_per_take) fail(i.name + ': max ' + i.max_per_take + ' per take. Ask the manager if you need more.');
       });
       a.p_lines.forEach(function (l) {
         var i = itemById(db, l.item_id), q = int(l.qty, 0);
@@ -417,7 +416,7 @@
       var s = auth(db, a.p_token), t = db.tx.find(function (x) { return x.id === a.p_tx_id; });
       if (!t || t.kind !== 'take' || t.undone) fail('That entry cannot be undone.');
       if (t.staff_id !== s.id && s.role !== 'admin') fail('You can only undo your own entries.');
-      if (s.role !== 'admin' && Date.now() - new Date(t.created_at) > 15 * 60000) fail('Too late to undo (15 min). Message the manager.');
+      if (s.role !== 'admin' && Date.now() - new Date(t.created_at) > 15 * 60000) fail('Too late to undo (15 min). Ask the manager.');
       if (t.exported_at) fail('Already entered into TRACKS — ask the manager to adjust.');
       t.undone = true; var i = itemById(db, t.item_id); i.on_hand -= t.qty;
       addTx(db, i, s, 'undo', -t.qty, 'Undo of entry #' + t.id); refreshAlerts(db);
@@ -581,7 +580,7 @@
     },
     list_staff: function (db, a) {
       authOffice(db, a.p_token);
-      return db.staff.map(function (s) { return { id: s.id, name: s.name, role: s.role, active: s.active, last_login: s.last_login || null, can_broadcast: !!s.can_broadcast, must_change_pin: !!s.must_change_pin, position: s.position || 'other', union_affiliation: s.union_affiliation || 'none',
+      return db.staff.map(function (s) { return { id: s.id, name: s.name, role: s.role, active: s.active, last_login: s.last_login || null, can_broadcast: !!s.can_broadcast, must_change_pin: !!s.must_change_pin, position: s.position || 'other',
         locked: !!(s.locked_until && new Date(s.locked_until) > new Date()) }; })
         .sort(function (x, y) { return (y.active - x.active) || lc(x.name).localeCompare(lc(y.name)); });
     },
@@ -598,20 +597,17 @@
         p.can_broadcast = target ? !!target.can_broadcast : false;
       }
       if (['driver', 'guard', 'other'].indexOf(pos) < 0) fail('Position must be Driver, Guard or Other.');
-      var uni = p.union_affiliation || 'none';
-      if (['none', 'rtbu', 'afule'].indexOf(uni) < 0) fail('Union affiliation must be None, RTBU or AFULE.');
       if (db.staff.some(function (x) { return lc(x.name) === lc(name) && x.id !== p.id; })) fail('Someone with that name already exists.');
       if (!p.id) {
         var pin = p.pin || defaultPin(db);
-        var s = { id: uid(), name: name, pin: pin, role: role, active: active, failed: 0, locked_until: null, last_login: null, can_broadcast: !!p.can_broadcast, must_change_pin: true, position: pos, union_affiliation: uni, created_at: now() };
+        var s = { id: uid(), name: name, pin: pin, role: role, active: active, failed: 0, locked_until: null, last_login: null, can_broadcast: !!p.can_broadcast, must_change_pin: true, position: pos, created_at: now() };
         db.staff.push(s); uniRelink(db); return { id: s.id, pin: pin };
       }
       if (p.id === me.id && (role !== me.role || !active)) fail('You can\'t change your own access level or remove yourself.');
       var t = db.staff.find(function (x) { return x.id === p.id; });
-      t.name = name; t.role = role; t.active = active; t.can_broadcast = !!p.can_broadcast; t.position = pos; t.union_affiliation = uni;
+      t.name = name; t.role = role; t.active = active; t.can_broadcast = !!p.can_broadcast; t.position = pos;
       if (p.pin) { t.pin = p.pin; t.failed = 0; t.locked_until = null; if (t.id !== me.id) t.must_change_pin = true; }
       if (!active || p.pin) Object.keys(db.sessions).forEach(function (k) { if (db.sessions[k] === t.id && t.id !== me.id) delete db.sessions[k]; });
-      if (!active) db.gmembers = db.gmembers.filter(function (m) { return m.staff_id !== t.id; });
       uniRelink(db);
       return { id: t.id };
     },
@@ -635,38 +631,6 @@
       return { request_id: null };
     },
     email_status: function (db, a) { auth(db, a.p_token, true); return db.emails.slice(0, 10); },
-    list_conversations: function (db, a) {
-      var s = auth(db, a.p_token);
-      var team = db.msgs.filter(isTeam);
-      var tl = team[team.length - 1];
-      return {
-        team: { key: 'team', name: 'Team (everyone)', last: tl ? { body: tl.body, at: tl.created_at, who: staffName(db, tl.sender_id) } : null,
-                unread: team.filter(function (m) { return m.sender_id !== s.id && m.id > lastRead(db, s.id, 'team'); }).length },
-        groups: db.groups.filter(function (g) { return !g.archived && inGroup(db, s, g.id); }).map(function (g) {
-          var th = db.msgs.filter(function (m) { return m.group_id === g.id; }), l = th[th.length - 1];
-          return { key: 'g' + g.id, name: g.name, kind: g.kind, sys: g.kind !== 'custom', members: groupMembers(db, g.id).length,
-                   last: l ? { body: l.body, at: l.created_at, who: staffName(db, l.sender_id), mine: l.sender_id === s.id } : null,
-                   unread: th.filter(function (m) { return m.sender_id !== s.id && m.id > lastRead(db, s.id, 'g' + g.id); }).length };
-        }).sort(function (x, y) { return (y.sys - x.sys) || ((y.last && y.last.at) || '').localeCompare((x.last && x.last.at) || '') || lc(x.name).localeCompare(lc(y.name)); }),
-        people: db.staff.filter(function (o) { return canChat(db, s, o.id); }).map(function (o) {
-          var th = db.msgs.filter(function (m) { return m.group_id == null && ((m.sender_id === s.id && m.recipient_id === o.id) || (m.sender_id === o.id && m.recipient_id === s.id)); });
-          var l = th[th.length - 1];
-          return { key: o.id, name: o.name, role: o.role, last: l ? { body: l.body, at: l.created_at, mine: l.sender_id === s.id } : null,
-                   unread: th.filter(function (m) { return m.sender_id === o.id && m.id > lastRead(db, s.id, o.id); }).length };
-        }).sort(function (x, y) { return ((y.last && y.last.at) || '').localeCompare((x.last && x.last.at) || '') || lc(x.name).localeCompare(lc(y.name)); })
-      };
-    },
-    get_messages: function (db, a) {
-      var s = auth(db, a.p_token), w = a.p_with, gid = checkConvo(db, s, w);
-      var list = db.msgs.filter(function (m) {
-        if (m.id <= (a.p_after || 0)) return false;
-        if (w === 'team') return isTeam(m);
-        if (gid != null) return m.group_id === gid;
-        return m.group_id == null && ((m.sender_id === s.id && m.recipient_id === w) || (m.sender_id === w && m.recipient_id === s.id));
-      }).slice(-200).map(function (m) { return { id: m.id, body: m.body, created_at: m.created_at, mine: m.sender_id === s.id, who: staffName(db, m.sender_id) }; });
-      if (list.length) { db.reads[s.id] = db.reads[s.id] || {}; db.reads[s.id][w] = Math.max(lastRead(db, s.id, w), list[list.length - 1].id); }
-      return list;
-    },
     create_broadcast: function (db, a) {
       var s = auth(db, a.p_token);
       if (!canSend(s)) fail('You are not allowed to send TOI broadcasts.');
@@ -733,54 +697,6 @@
       b.deleted = true;
       db.bfiles.filter(function (f) { return f.broadcast_id === b.id; }).forEach(function (f) { delete fileMem[f.id]; });
       db.bfiles = db.bfiles.filter(function (f) { return f.broadcast_id !== b.id; });
-    },
-    chat_people: function (db, a) {
-      var s = auth(db, a.p_token);
-      return db.staff.filter(function (x) { return x.active && x.id !== s.id; }).map(function (x) { return { id: x.id, name: x.name, position: x.position || 'other', role: x.role }; })
-        .sort(function (x, y) { return lc(x.name).localeCompare(lc(y.name)); });
-    },
-    create_group: function (db, a) {
-      var s = auth(db, a.p_token), name = String(a.p_name || '').trim();
-      if (!name) fail('Give the group a name.');
-      if (!(a.p_members || []).length) fail('Add at least one other person.');
-      var g = { id: db.nextG++, name: name.slice(0, 60), kind: 'custom', created_by: s.id, archived: false };
-      db.groups.push(g);
-      [s.id].concat(a.p_members).forEach(function (id) {
-        if (db.staff.some(function (x) { return x.id === id && x.active; }) && !db.gmembers.some(function (m) { return m.group_id === g.id && m.staff_id === id; }))
-          db.gmembers.push({ group_id: g.id, staff_id: id });
-      });
-      return 'g' + g.id;
-    },
-    group_info: function (db, a) {
-      var s = auth(db, a.p_token), gid = checkConvo(db, s, a.p_key);
-      if (gid == null) fail('Not a group.');
-      var g = db.groups.find(function (x) { return x.id === gid; });
-      return { key: a.p_key, name: g.name, kind: g.kind, sys: g.kind !== 'custom', created_by: staffName(db, g.created_by),
-               can_manage: g.kind === 'custom' && (g.created_by === s.id || s.role === 'admin'),
-               members: groupMembers(db, gid).map(function (m) { return { id: m.id, name: m.name, position: m.position || 'other', role: m.role, me: m.id === s.id }; })
-                 .sort(function (x, y) { return lc(x.name).localeCompare(lc(y.name)); }) };
-    },
-    update_group: function (db, a) {
-      var s = auth(db, a.p_token), gid = checkConvo(db, s, a.p_key), g = db.groups.find(function (x) { return x.id === gid; });
-      if (gid == null || g.kind !== 'custom') fail('This group is managed automatically.');
-      if (g.created_by !== s.id && s.role !== 'admin') fail('Only the person who made the group or a manager can change it.');
-      if (!String(a.p_name || '').trim()) fail('Give the group a name.');
-      g.name = String(a.p_name).trim().slice(0, 60);
-      var keep = (a.p_members || []).concat([s.id]);
-      db.gmembers = db.gmembers.filter(function (m) { return m.group_id !== gid || keep.indexOf(m.staff_id) >= 0; });
-      keep.forEach(function (id) { if (!db.gmembers.some(function (m) { return m.group_id === gid && m.staff_id === id; })) db.gmembers.push({ group_id: gid, staff_id: id }); });
-    },
-    leave_group: function (db, a) {
-      var s = auth(db, a.p_token), gid = checkConvo(db, s, a.p_key), g = db.groups.find(function (x) { return x.id === gid; });
-      if (gid == null || g.kind !== 'custom') fail('This chat is set automatically by position or union, so you can\'t leave it.');
-      db.gmembers = db.gmembers.filter(function (m) { return !(m.group_id === gid && m.staff_id === s.id); });
-      if (!groupMembers(db, gid).length) g.archived = true;
-    },
-    delete_group: function (db, a) {
-      var s = auth(db, a.p_token), gid = checkConvo(db, s, a.p_key), g = db.groups.find(function (x) { return x.id === gid; });
-      if (gid == null || g.kind !== 'custom') fail('This group can\'t be deleted.');
-      if (g.created_by !== s.id && s.role !== 'admin') fail('Only the person who made the group or a manager can delete it.');
-      g.archived = true;
     },
     set_item_image: function (db, a) {
       auth(db, a.p_token, true);
@@ -969,12 +885,137 @@
       if (v && (!/^[0-9+() -]{8,20}$/.test(v) || v.replace(/[^0-9]/g, '').length < 8)) fail('That doesn\'t look like a phone number.');
       db.phones[s.id] = v || null;
     },
-    send_message: function (db, a) {
+    // ---- bulletin board (mirror of schema.sql) ----
+    list_board_categories: function (db, a) {
+      var s = auth(db, a.p_token);
+      return db.bcats.filter(function (c) { return c.active || (a.p_all && isOfficeRole(s.role)); })
+        .sort(function (x, y) { return (x.sort - y.sort) || (x.id - y.id); })
+        .map(function (c) { return { id: c.id, name: c.name, emoji: c.emoji, active: c.active, posts: db.bposts.filter(function (p) { return p.category_id === c.id && !p.deleted; }).length }; });
+    },
+    save_board_category: function (db, a) {
+      authOffice(db, a.p_token);
+      var name = String(a.p_name || '').trim(), emoji = String(a.p_emoji || '').trim() || '💬';
+      if (!name) fail('Give the category a name.');
+      if (name.length > 30) fail('Keep the category name to 30 letters or fewer.');
+      if (emoji.length > 8) fail('Use a single emoji.');
+      if (db.bcats.some(function (c) { return lc(c.name) === lc(name) && c.id !== a.p_id; })) fail('There\'s already a category with that name.');
+      if (a.p_id == null) {
+        if (db.bcats.length >= 30) fail('That\'s plenty of categories — hide or delete one first.');
+        var c = { id: db.nextBCat++, name: name, emoji: emoji, sort: Math.max.apply(null, db.bcats.map(function (x) { return x.sort; }).concat([0])) + 10, active: a.p_active !== false };
+        db.bcats.push(c); return { id: c.id };
+      }
+      var t = db.bcats.find(function (x) { return x.id === a.p_id; }); if (!t) fail('Category not found.');
+      t.name = name; t.emoji = emoji; t.active = a.p_active !== false; return { id: t.id };
+    },
+    delete_board_category: function (db, a) {
+      authOffice(db, a.p_token);
+      if (db.bposts.some(function (p) { return p.category_id === a.p_id; })) fail('This category has posts in it, so hide it instead.');
+      db.bcats = db.bcats.filter(function (c) { return c.id !== a.p_id; });
+    },
+    list_board_posts: function (db, a) {
+      var s = auth(db, a.p_token), q = lc(String(a.p_q || '').trim()), off = Math.max(int(a.p_offset, 0), 0), sort = (a.p_sort === 'active' || a.p_sort === 'liked') ? a.p_sort : 'new';
+      var rows = db.bposts.filter(function (p) {
+        if (p.deleted || !bActive(db, p.author_id)) return false;
+        if (a.p_category != null && p.category_id !== a.p_category) return false;
+        if (!a.p_show_resolved && p.resolved) return false;
+        if (q && lc(p.title + ' ' + p.body + ' ' + staffName(db, p.author_id)).indexOf(q) < 0) return false;
+        return true;
+      }).map(function (p) { return { p: p, likes: db.blikes.filter(function (l) { return l.post_id === p.id; }).length }; });
+      rows.sort(function (x, y) {
+        return ((y.p.pinned ? 1 : 0) - (x.p.pinned ? 1 : 0)) || (sort === 'liked' ? y.likes - x.likes : 0) ||
+               (sort === 'active' ? y.p.last_activity.localeCompare(x.p.last_activity) : y.p.created_at.localeCompare(x.p.created_at)) || (y.p.id - x.p.id);
+      });
+      return {
+        posts: rows.slice(off, off + 30).map(function (r) {
+          var p = r.p, c = db.bcats.find(function (x) { return x.id === p.category_id; }), au = db.staff.find(function (x) { return x.id === p.author_id; });
+          return { id: p.id, title: p.title, preview: p.body.slice(0, 200), long: p.body.length > 200, category: { id: c.id, name: c.name, emoji: c.emoji },
+                   author: au.name, author_role: au.role, mine: p.author_id === s.id, pinned: p.pinned, resolved: p.resolved, created_at: p.created_at,
+                   likes: r.likes, liked: db.blikes.some(function (l) { return l.post_id === p.id && l.staff_id === s.id; }),
+                   comments: db.bcomments.filter(function (m) { return m.post_id === p.id && !m.deleted && bActive(db, m.author_id); }).length };
+        }),
+        more: rows.length > off + 30, total: rows.length
+      };
+    },
+    get_board_post: function (db, a) {
+      var s = auth(db, a.p_token), office = isOfficeRole(s.role);
+      var p = db.bposts.find(function (x) { return x.id === a.p_id && !x.deleted; });
+      if (!p || !bActive(db, p.author_id)) fail('That bulletin is no longer there.');
+      var c = db.bcats.find(function (x) { return x.id === p.category_id; }), au = db.staff.find(function (x) { return x.id === p.author_id; });
+      return {
+        post: { id: p.id, title: p.title, body: p.body, category: { id: c.id, name: c.name, emoji: c.emoji }, author: au.name, author_role: au.role,
+                mine: p.author_id === s.id, pinned: p.pinned, resolved: p.resolved, created_at: p.created_at, edited_at: p.edited_at || null,
+                likes: db.blikes.filter(function (l) { return l.post_id === p.id; }).length,
+                liked: db.blikes.some(function (l) { return l.post_id === p.id && l.staff_id === s.id; }),
+                can_edit: p.author_id === s.id, can_remove: p.author_id === s.id || office, can_pin: office },
+        comments: db.bcomments.filter(function (m) { return m.post_id === p.id && !m.deleted && bActive(db, m.author_id); }).map(function (m) {
+          var ma = db.staff.find(function (x) { return x.id === m.author_id; });
+          return { id: m.id, body: m.body, author: ma.name, author_role: ma.role, mine: m.author_id === s.id, created_at: m.created_at, can_remove: m.author_id === s.id || office };
+        })
+      };
+    },
+    save_board_post: function (db, a) {
+      var s = auth(db, a.p_token), title = String(a.p_title || '').trim(), body = String(a.p_body || '').trim();
+      if (!title) fail('Give your bulletin a title.');
+      if (title.length > 120) fail('Keep the title to 120 letters or fewer.');
+      if (body.length > 3000) fail('That\'s a bit long — keep it under 3000 letters.');
+      var catOk = db.bcats.some(function (c) { return c.id === a.p_category && c.active; });
+      if (a.p_id == null) {
+        if (!catOk) fail('Pick a category.');
+        if (db.bposts.filter(function (p) { return p.author_id === s.id && Date.now() - new Date(p.created_at) < 3600000; }).length >= 10) fail('That\'s a lot of bulletins — try again in a little while.');
+        var p = { id: db.nextBPost++, author_id: s.id, category_id: a.p_category, title: title, body: body, pinned: false, resolved: false, deleted: false, created_at: now(), edited_at: null, last_activity: now() };
+        db.bposts.push(p); return { id: p.id };
+      }
+      var e = db.bposts.find(function (x) { return x.id === a.p_id && !x.deleted; });
+      if (!e) fail('That bulletin is no longer there.');
+      if (e.author_id !== s.id) fail('You can only edit your own bulletins.');
+      if (a.p_category !== e.category_id && !catOk) fail('Pick a category.');
+      e.title = title; e.body = body; e.category_id = a.p_category; e.edited_at = now(); return { id: e.id };
+    },
+    delete_board_post: function (db, a) {
+      var s = auth(db, a.p_token), p = db.bposts.find(function (x) { return x.id === a.p_id && !x.deleted; });
+      if (!p) return;
+      if (p.author_id !== s.id && !isOfficeRole(s.role)) fail('You can only remove your own bulletins.');
+      p.deleted = true; p.pinned = false;
+    },
+    pin_board_post: function (db, a) {
+      authOffice(db, a.p_token);
+      var p = db.bposts.find(function (x) { return x.id === a.p_id && !x.deleted; });
+      if (!p) fail('That bulletin is no longer there.');
+      if (a.p_on && db.bposts.filter(function (x) { return x.pinned && !x.deleted && x.id !== p.id; }).length >= 5) fail('Five bulletins are already pinned — unpin one first.');
+      p.pinned = !!a.p_on;
+    },
+    resolve_board_post: function (db, a) {
+      var s = auth(db, a.p_token), p = db.bposts.find(function (x) { return x.id === a.p_id && !x.deleted; });
+      if (!p) fail('That bulletin is no longer there.');
+      if (p.author_id !== s.id && !isOfficeRole(s.role)) fail('Only the person who posted it can mark it sorted.');
+      p.resolved = !!a.p_on;
+    },
+    like_board_post: function (db, a) {
+      var s = auth(db, a.p_token);
+      if (!db.bposts.some(function (x) { return x.id === a.p_id && !x.deleted; })) fail('That bulletin is no longer there.');
+      var i = db.blikes.findIndex(function (l) { return l.post_id === a.p_id && l.staff_id === s.id; }), liked;
+      if (i >= 0) { db.blikes.splice(i, 1); liked = false; } else { db.blikes.push({ post_id: a.p_id, staff_id: s.id }); liked = true; }
+      return { liked: liked, likes: db.blikes.filter(function (l) { return l.post_id === a.p_id; }).length };
+    },
+    add_board_comment: function (db, a) {
       var s = auth(db, a.p_token), body = String(a.p_body || '').trim();
-      if (!body) fail('Message is empty.');
-      var gid = checkConvo(db, s, a.p_to);
-      var m = { id: db.nextMsg++, sender_id: s.id, recipient_id: (a.p_to === 'team' || gid != null) ? null : a.p_to, group_id: gid, body: body.slice(0, 2000), created_at: now() };
-      db.msgs.push(m); return { id: m.id };
+      if (!body) fail('Write something first.');
+      if (body.length > 1000) fail('Keep comments under 1000 letters.');
+      var p = db.bposts.find(function (x) { return x.id === a.p_post && !x.deleted; });
+      if (!p) fail('That bulletin is no longer there.');
+      if (db.bcomments.filter(function (m) { return m.author_id === s.id && Date.now() - new Date(m.created_at) < 3600000; }).length >= 30) fail('Slow down a little — too many comments.');
+      var m = { id: db.nextBCmt++, post_id: p.id, author_id: s.id, body: body, deleted: false, created_at: now() };
+      db.bcomments.push(m); p.last_activity = now(); return { id: m.id };
+    },
+    delete_board_comment: function (db, a) {
+      var s = auth(db, a.p_token), m = db.bcomments.find(function (x) { return x.id === a.p_id && !x.deleted; });
+      if (!m) return;
+      if (m.author_id !== s.id && !isOfficeRole(s.role)) fail('You can only remove your own comments.');
+      m.deleted = true;
+    },
+    seen_board: function (db, a) {
+      var s = auth(db, a.p_token), prev = db.bseen[s.id] || db.epoch;
+      db.bseen[s.id] = now(); return { prev: prev };
     }
   };
 
