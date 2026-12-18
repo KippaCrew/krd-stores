@@ -1,7 +1,7 @@
 {
   "name": "Kippa Crew – Kippa Ring Depot",
   "short_name": "Kippa Crew",
-  "description": "The Kippa Ring Depot crew app: stores, TOI broadcasts and chat.",
+  "description": "The Kippa Ring Depot crew app: stores, TOI broadcasts and bulletin board.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
