@@ -788,7 +788,7 @@
     render(msgTabs('board') +
       '<button class="btn btn-primary btn-lg w-100 mb-3" id="bNew">＋ New bulletin</button>' +
       '<div class="search-bar"><input class="form-control" id="bQ" type="search" placeholder="Search bulletins…" aria-label="Search bulletins" autocomplete="off" value="' + esc(BOARD.q) + '"></div>' +
-      '<div class="chips" id="bChips" role="group" aria-label="Categories"></div>' +
+      '<div class="chips wrap" id="bChips" role="group" aria-label="Categories"></div>' +
       '<div class="board-tools">' +
         '<select class="form-select form-select-sm" id="bSort" aria-label="Sort bulletins">' +
           [['new', 'Newest first'], ['active', 'Most recent activity'], ['liked', 'Most liked']].map(function (o) { return '<option value="' + o[0] + '"' + (BOARD.sort === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') +

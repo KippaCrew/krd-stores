@@ -274,6 +274,7 @@ a.tile:hover { border-color: var(--qr-light-blue); color: var(--qr-ink); }
 .search-bar { position: sticky; top: 64px; z-index: 10; background: var(--qr-ground); padding: .5rem 0 .4rem; }
 .chips { display: flex; gap: .4rem; overflow-x: auto; padding-bottom: .35rem; scrollbar-width: none; }
 .chips::-webkit-scrollbar { display: none; }
+.chips.wrap { flex-wrap: wrap; overflow-x: visible; }   /* board categories: wrap instead of scrolling sideways */
 .chip {
   flex: none; font-weight: 700; font-size: .9rem; border: 2px solid var(--qr-dark-blue); background: #fff; color: var(--qr-dark-blue);
   border-radius: 2rem; padding: .3rem .9rem; white-space: nowrap;
