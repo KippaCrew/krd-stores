@@ -169,15 +169,27 @@ When the uniform store sets an order to **Dispatched to Depot** for Kippa Ring, 
 | **Report a fault** | An orange button on every home screen (and **Me / More → Report a fault**) opens QR's Building Faults page on SharePoint. To change the link, edit `FAULT_FORMS` in `js/app.js`. |
 | **Suggestion box** | Staff and Administrators: **Me → Suggestion box**. It's anonymous: no name, staff ID or time is saved, only the date, and each person can send up to 5 a day. Only Managers can read them (**More → Suggestion box**, plus a banner on Home and a count in the 7am email). There's no instant notification, because the timing could give away who sent it. Set a status, write a reply and tick **Share with the crew** to post it under **You said, we did**. |
 | **Bulletin board** | The **Board** tab is a simple noticeboard for the whole depot. Anyone can post a bulletin under a **category** (General, Social & events, For sale / Wanted, Shift swaps, Lost & found, Tips & gear, Shout-outs), and everyone can comment and 👍 like. Use the category chips, the search box and the sort menu to see only what you want. The author can edit, delete, or tap **Mark as sorted** when it's sold or swapped (sorted posts are hidden unless you tick *Show sorted*). Managers and Administrators can **pin** up to 5 bulletins to the top, remove any bulletin or comment, and change the categories with the **Categories** button. Posts show the poster's name, so use the anonymous **Suggestion box** for anything private. People who leave the depot disappear from the board. **TOI Broadcasts** are separate: they're under **Board → Broadcasts**. |
+| **Secondary store** | **More → Secondary store** (Managers only; nobody else sees it or its levels). It's the extra stock you keep behind the front-of-house (FOH) store. **Restock FOH** lists every item at or below par with a suggested amount (up to your *order up to* level, limited to what the secondary store holds): change the amounts and press **Move to FOH**. **All items** shows every level; tap an item to move some to FOH, add stock, or set the count, or use **Receive a delivery** / **Count the store** to do many at once. **History** records every movement. Moving stock takes it off the secondary level and adds it to FOH as a normal *Received* line ("From secondary store"), so FOH numbers and par alerts stay correct. A normal **Receive a delivery** still goes straight to FOH. |
 | **Roles** | **Staff:** take items, see their own history, read broadcasts, use the bulletin board, change their PIN. **Administrator:** everything Staff can do, plus receive deliveries, run stocktakes, manage Staff & Administrators (not Managers), send **Depot Announcements** and share the app link. Administrators don't see stock levels, Items & par levels, Import, Reports, TRACKS entry, What's New posting or Settings. **Manager:** everything, and sends **TOI Broadcasts**. Only a Manager can make someone a Manager. |
 
 ## Security
 
 - The public key can **only** call the app's functions. Every table is locked with Row Level Security and has no public policies.
 - Every function checks the signed-in session. Manager-only functions also check the role.
-- PINs are stored as bcrypt hashes. Five wrong PINs locks that person out for 5 minutes, and a manager can reset a PIN to unlock them.
+- PINs are stored as bcrypt hashes. **Three wrong PINs in a row locks the account until a manager resets the PIN** (the lock doesn't time out). Guessing the *current* PIN on Me → Change my PIN counts the same way. A Manager or Administrator unlocks crew from **Staff → their name → Reset PIN**; only a Manager can unlock a Manager.
 - Anyone signed in with a default or reset PIN can't do anything until they've chosen their own. The database enforces this, not just the screen.
-- Sessions last 120 days on that phone. Signing out, deactivating someone or resetting their PIN ends their sessions.
+- Sign-ins expire when unused: **30 days for crew, 7 days for Managers and Administrators**. Each use renews it. (To change these, edit `krd_private.session_days` in `schema.sql` and run it again.) Signing out, removing someone or resetting their PIN ends their sessions.
+- **Me → Sign out of all devices** ends every sign-in for that person (and their notification subscriptions). A Manager or Administrator can do the same for someone else from **Staff → their name → Sign out devices**, e.g. after a lost phone.
+- Nothing is loaded from other websites. Bootstrap and the font are hosted inside the app (`vendor/`), and a Content-Security-Policy in `index.html` stops any other script, style, image or connection from loading or running. The only outside address the app may talk to is your Supabase project (`*.supabase.co`). *If you ever use a Supabase address that doesn't end in `supabase.co`, add it to `connect-src` in `index.html`.*
+- The **Secondary store** is Manager-only. The database refuses everyone else, and its levels are never part of the lists that staff and Administrators receive.
+- **Locked-out Manager and nobody else to reset you?** In Supabase → SQL Editor, run (change the name; this sets your PIN to 0000 and makes you choose a new one):
+  ```sql
+  update public.staff set pin_hash = extensions.crypt('0000', extensions.gen_salt('bf', 8)),
+         must_change_pin = true, failed_attempts = 0, locked_until = null
+   where lower(name) = lower('Your Name');
+  delete from public.sessions where staff_id = (select id from public.staff where lower(name) = lower('Your Name'));
+  ```
+- Protect the two accounts that matter most: turn on two-step sign-in for **GitHub** and **Supabase**, and don't add other people to the GitHub repository. Whoever can change the app's files can change how it handles PINs.
 - Staff never see stock quantities, and only managers can see everyone's activity.
 - Suggestions are stored with no link to the sender. Supabase's own server logs record that a phone contacted the server, but not what it sent, and only the account owner can see them.
 - TRACKS uses a separate **link key** that can only create or cancel uniform tickets. It can't read anything. If the key ever gets out, use **Settings → TRACKS link → Make a new key** and paste the new code into TRACKS.
@@ -195,7 +207,9 @@ When the uniform store sets an order to **Dispatched to Depot** for Kippa Ring, 
 ```
 index.html              App shell
 styles.css              Look & feel (TRACKS style: Atkinson Hyperlegible, teal/navy, sand)
+vendor/                 Bootstrap 5.3.2 and the Atkinson Hyperlegible font, hosted with the app (licences included)
 config.js               ← your Supabase URL + public key go here
+js/boot.js              Registers the service worker
 js/api.js               Talks to Supabase (or the demo)
 js/app.js               All screens
 js/demo.js              Demo-mode backend (runs in the browser)

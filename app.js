@@ -6,7 +6,7 @@
   'use strict';
 
   var api = window.KRDApi;
-  var APP_VERSION = '1.3';
+  var APP_VERSION = '1.4';
   // Changes in this version of the app, offered when writing a "What's New" update.
   var APP_CHANGES = [
     'Uniform orders: when the uniform store sends your order to Kippa Ring, you\'ll get a notification as soon as it arrives',
@@ -15,7 +15,9 @@
     'Report a fault: the orange button on the home screen opens the QR Building Faults page',
     'Suggestion box: share ideas or concerns anonymously under Me → Suggestion box. Your name is never saved with it',
     'Bulletin Board: replaces chat. Post a bulletin under a category (For sale, Shift swaps, Social & events and more), then comment, like, search and filter. Find it on the Board tab',
-    'Chat and group chats have been removed, along with the union (RTBU / AFULE) option. TOI Broadcasts are still under Board → Broadcasts'
+    'Chat and group chats have been removed, along with the union (RTBU / AFULE) option. TOI Broadcasts are still under Board → Broadcasts',
+    'Stronger sign-in: 3 wrong PINs locks your account until your manager resets your PIN. Signing in now lasts 30 days between uses',
+    'Lost a phone? Me → Sign out of all devices signs you out everywhere'
   ];
   var $app = document.getElementById('app');
   var $nav = document.getElementById('bottomNav');
@@ -251,7 +253,7 @@
       { href: '#/stock', label: 'Stock', icon: I.stock, match: /^#\/(stock|import)/, dot: S.pulse.low },
       { href: '#/count', label: 'Count', icon: I.count, match: /^#\/count/ },
       { href: '#/board', label: 'Board', icon: I.board, match: /^#\/(board|chat|messages|broadcast)/, dot: (S.pulse.board_new || 0) + (S.pulse.broadcasts || 0) },
-      { href: '#/more', label: 'More', icon: I.more, match: /^#\/(more|receive|reports|tracks|staff|settings|share|me|history|whatsnew|uniforms|my-uniforms|suggest|faults|shifts)/, dot: S.pulse.suggestions_new }
+      { href: '#/more', label: 'More', icon: I.more, match: /^#\/(more|receive|reports|tracks|staff|settings|share|me|history|whatsnew|uniforms|my-uniforms|suggest|faults|shifts|secondary)/, dot: S.pulse.suggestions_new }
     ];
     if (isAdministrator()) return [
       { href: '#/', label: 'Home', icon: I.home, match: /^#\/?$/ },
@@ -302,6 +304,8 @@
     [/^#\/stock(?:\?(low))?$/, function (m) { return adminOnly(function () { return viewStock(m[1]); }); }],
     [/^#\/import$/, function () { return adminOnly(viewImport); }],
     [/^#\/receive$/, function () { return officeOnly(viewReceive); }],
+    [/^#\/secondary$/, function () { return adminOnly(viewSecondary); }],
+    [/^#\/secondary\/(receive|count)$/, function (m) { return adminOnly(function () { return viewSecondaryBulk(m[1]); }); }],
     [/^#\/count$/, function () { return officeOnly(viewCount); }],
     [/^#\/count\/(.+)$/, function (m) { return officeOnly(function () { return viewCountReport(m[1]); }); }],
     [/^#\/reports$/, function () { return adminOnly(viewReports); }],
@@ -341,6 +345,14 @@
     location.hash = '#/';
   }
   window.addEventListener('hashchange', route);
+  // Buttons that used inline onclick="" (not allowed by the app's Content-Security-Policy)
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('[data-act]'); if (!b) return;
+    var a = b.getAttribute('data-act');
+    if (a === 'reload') location.reload(); else if (a === 'print') window.print();
+  });
+  // No form in the app submits to a server; Enter in a field must never reload the page
+  document.addEventListener('submit', function (e) { e.preventDefault(); });
   // Each render swaps in a fresh <main> so event handlers from the previous
   // screen can never pile up, and stops any timers that screen left running.
   function render(html) {
@@ -352,7 +364,7 @@
   }
   function offlineView() {
     return '<div class="empty"><div class="mb-2" style="width:48px;margin:0 auto;color:var(--qr-orange)">' + I.alert + '</div>' +
-      '<h5>No connection</h5><p>Check your signal, then try again.</p><button class="btn btn-primary" onclick="location.reload()">Try again</button></div>';
+      '<h5>No connection</h5><p>Check your signal, then try again.</p><button class="btn btn-primary" data-act="reload">Try again</button></div>';
   }
   function loading() { render('<div class="empty">Loading…</div>'); }
 
@@ -382,13 +394,14 @@
   }
 
   function viewPeople(people) {
-    var demo = api.isDemo ? '<div class="alert alert-warning small">Demo PINs — Manager (demo): <b>1234</b> · Pat Admin (demo): <b>3333</b> · Sam Smith: <b>1111</b> · Alex Brown: <b>2222</b></div>' : '';
+    var demo = api.isDemo ? '<div class="alert alert-warning small">Demo PINs — Manager (demo): <b>1234</b> · Pat Admin (demo): <b>3333</b> · Sam Smith: <b>1111</b> · Alex Brown: <b>2222</b>. <button type="button" class="btn btn-link btn-sm p-0 align-baseline" id="demoReset">Locked out? Reset the demo</button></div>' : '';
     render('<div class="signin-wrap">' +
       '<h4 class="mb-1">Who are you?</h4><p class="text-muted mb-3">Tap your name to sign in.</p>' + demo +
       (people.length > 8 ? '<input class="form-control mb-3" id="pSearch" type="search" placeholder="Search names…" autocomplete="off">' : '') +
       '<div class="people" id="people">' + peopleHtml(people) + '</div>' +
       (people.length ? '' : '<div class="alert alert-info">No one has been added yet. Ask the manager to add you.</div>') +
       '</div>');
+    var dr = qs('#demoReset'); if (dr) dr.addEventListener('click', function () { window.KRDDemo.reset(); signOutLocal(); LS.del('lastPerson'); location.reload(); });
     var s = qs('#pSearch');
     if (s) s.addEventListener('input', function () {
       var q = s.value.toLowerCase();
@@ -405,12 +418,23 @@
     }).join('');
   }
 
+  // Shown after 3 wrong PINs: the keypad is gone until a manager resets the PIN
+  function viewLocked(person, people, msg) {
+    render('<div class="signin-wrap text-center">' +
+      '<span class="avatar mb-2" style="width:3.4rem;height:3.4rem;font-size:1.2rem">' + esc(initials(person.name)) + '</span>' +
+      '<h4 class="mb-2 text-center">Account locked</h4>' +
+      '<div class="alert alert-danger text-start">' + esc(msg) + '</div>' +
+      '<p class="text-muted small">This keeps your account safe if someone is guessing your PIN. Once your PIN is reset you\'ll choose a new one when you sign in.</p>' +
+      '<button type="button" class="btn btn-outline-primary w-100" id="lkBack">Back to the names</button></div>');
+    qs('#lkBack').addEventListener('click', function () { viewPeople(people); });
+  }
+
   function viewPin(person, people) {
     var pin = '', busy = false;
     render('<div class="signin-wrap text-center">' +
       '<span class="avatar mb-2" style="width:3.4rem;height:3.4rem;font-size:1.2rem">' + esc(initials(person.name)) + '</span>' +
       '<h4 class="mb-0 text-center">Hi, ' + esc(person.name.split(' ')[0]) + '</h4>' +
-      '<p class="text-muted text-center mb-0">Enter your 4-digit PIN</p>' +
+      '<p class="text-muted text-center mb-0">Enter your 4-digit PIN <span class="d-block small">3 wrong tries locks your account</span></p>' +
       '<div class="pin-dots" id="dots" aria-live="polite"><span></span><span></span><span></span><span></span></div>' +
       '<div class="small text-danger mb-2 text-center" id="pinErr" role="alert" style="min-height:1.4em"></div>' +
       '<div class="keypad">' +
@@ -432,6 +456,7 @@
         location.hash = isOffice() ? '#/' : '#/take';
         route(); flushOutbox(); pulse(); syncPush();
       } catch (e) {
+        if (/^LOCKED:/.test(e.message)) { LS.del('lastPerson'); return viewLocked(person, people, e.message.replace(/^LOCKED:\s*/, '')); }
         qs('#pinErr').textContent = e.message;
         var d = qs('#dots'); d.classList.remove('shake'); void d.offsetWidth; d.classList.add('shake');
         pin = ''; paint();
@@ -1013,6 +1038,8 @@
       '<a class="list-row mb-2" style="border:1px solid var(--qr-line);border-radius:.5rem" href="#/faults"><span style="width:26px;color:var(--qr-light-blue)">' + I.wrench + '</span><div class="grow"><div class="ttl">Report a fault</div><div class="sub">Building and facilities faults</div></div><span class="text-muted">›</span></a>' +
       (!isAdmin() ? '<a class="list-row mb-2" style="border:1px solid var(--qr-line);border-radius:.5rem" href="#/suggest"><span style="width:26px;color:var(--qr-light-blue)">' + I.bulb + '</span><div class="grow"><div class="ttl">Suggestion box</div><div class="sub">Share an idea or concern — anonymously</div></div><span class="text-muted">›</span></a>' : '') +
       '<a class="list-row mb-2" style="border:1px solid var(--qr-line);border-radius:.5rem" href="#/my-uniforms"><span style="width:26px;color:var(--qr-light-blue)">' + I.shirt + '</span><div class="grow"><div class="ttl">My uniform orders' + (S.pulse.uniforms_ready ? ' <span class="badge bg-danger">' + S.pulse.uniforms_ready + ' ready</span>' : '') + '</div><div class="sub">Orders sent to the depot for you</div></div><span class="text-muted">›</span></a>' +
+      '<div class="card mb-3"><div class="card-header">Sign out of all devices</div><div class="card-body"><p class="small mb-2">Lost a phone, or signed in on a shared one? This signs you out everywhere, including this device, and stops notifications going to them.</p>' +
+        '<button class="btn btn-outline-danger" id="signOutAll">Sign out of all devices</button></div></div>' +
       '<a class="list-row mb-3" style="border:1px solid var(--qr-line);border-radius:.5rem" href="#/whatsnew"><span style="width:26px;color:var(--qr-light-blue)">' + I.megaphone + '</span><div class="grow"><div class="ttl">What\'s New</div><div class="sub">Past updates and changes</div></div><span class="text-muted">›</span></a>' +
       (api.isDemo ? '<div class="card mb-3"><div class="card-header">Demo mode</div><div class="card-body"><p>This is a demo running only on this device. Nothing is shared.</p>' +
         '<button class="btn btn-outline-danger" id="resetDemo">Reset demo data</button></div></div>' : '') +
@@ -1024,9 +1051,22 @@
       try { await call('logout'); } catch (_) {}
       signOutLocal(); location.hash = '#/'; route();
     });
+    qs('#signOutAll').addEventListener('click', async function () {
+      if (!(await confirmSheet('Sign out of all devices?', '<p>You\'ll be signed out on this device and every other phone or computer where you are signed in. You can sign straight back in with your PIN.</p>', 'Sign out everywhere', true))) return;
+      await disablePush(true); S.pushCfg = null;
+      try { await call('logout_all'); toast('Signed out of all devices'); } catch (err) { if (err.kind !== 'session') { errToast(err); return; } }
+      signOutLocal(); location.hash = '#/'; route();
+    });
     qs('#pinForm').addEventListener('submit', async function (e) {
       e.preventDefault();
-      try { await call('change_my_pin', { p_old: qs('#oldPin').value, p_new: qs('#newPin').value }); toast('PIN changed'); e.target.reset(); }
+      try {
+        var r = await call('change_my_pin', { p_old: qs('#oldPin').value, p_new: qs('#newPin').value });
+        if (r && r.error) {
+          if (r.locked) { signOutLocal(); LS.del('lastPerson'); location.hash = '#/'; route(); toast(r.error.replace(/^LOCKED:\s*/, ''), true); return; }
+          toast(r.error, true); return;
+        }
+        toast('PIN changed'); e.target.reset();
+      }
       catch (err) { errToast(err); }
     });
     var rd = qs('#resetDemo');
@@ -1169,6 +1209,7 @@
         row('#/tracks', I.export, 'TRACKS entry', 'Everything taken since you last entered it') +
         row('#/reports', I.chart, 'Reports', 'Usage by item and by person, CSV export') +
         row('#/stock', I.stock, 'Items & par levels', 'Add, edit, adjust stock') +
+        row('#/secondary', I.stock, 'Secondary store', 'Only you see this: extra stock and transfers to FOH') +
         row('#/import', I.upload, 'Import items', 'Paste your list from Excel') +
       '</div><div class="list mb-3">' +
         row('#/staff', I.users, 'Staff', 'Add people, reset PINs') +
@@ -1436,6 +1477,173 @@
     });
   }
 
+
+  // ------------------------------------------------------------------
+  //  SECONDARY STORE — extra stock behind the front-of-house store.
+  //  Manager only: the server refuses everyone else, and nothing here
+  //  is sent to staff or Administrators.
+  // ------------------------------------------------------------------
+  var SEC = { tab: 'restock', q: '' };
+  function secKindBadge(k) { return k === 'transfer' ? 'bg-info' : k === 'receive' ? 'bg-success' : 'bg-secondary'; }
+  function secKindLabel(k) { return { transfer: 'To FOH', receive: 'Received', count: 'Count' }[k] || k; }
+  async function viewSecondary() {
+    loading();
+    var items = await call('list_secondary'), log = null, pick = {}, picked = false;
+    function lowItems() { return items.filter(function (i) { return i.low; }); }
+    function initPick() {
+      pick = {}; lowItems().forEach(function (i) { if (i.secondary > 0) pick[i.id] = Math.min(i.need, i.secondary); });
+    }
+    initPick();
+    render('<div class="page-title"><h4>Secondary store</h4><span class="badge bg-navy">Only you can see this</span></div>' +
+      '<div class="seg mb-2" id="secTabs"><button data-t="restock">Restock FOH</button><button data-t="all">All items</button><button data-t="log">History</button></div>' +
+      '<div id="secBody"></div>');
+    function tabs() { qsa('#secTabs button').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-t') === SEC.tab); }); }
+    function lv(i) { return 'FOH ' + i.on_hand + (i.par > 0 ? ' of par ' + i.par : '') + ' · ' + esc(i.unit); }
+
+    function paintRestock() {
+      var low = lowItems(), can = low.filter(function (i) { return i.secondary > 0; }), none = low.filter(function (i) { return i.secondary <= 0; });
+      var h = '<p class="text-muted small" style="margin-top:-.25rem">Items at or below par at the front of house. The amounts are suggestions: change an amount, or clear the box to leave that item out.</p>';
+      if (!low.length) h += '<div class="empty">Front of house is stocked above par. Nothing to move.<br><span class="small">To move other items, use the <b>All items</b> tab.</span></div>';
+      h += can.map(function (i) {
+        var q = pick[i.id];
+        return '<div class="count-row' + (q ? ' is-counted' : '') + '"><div class="grow"><div class="item-name">' + esc(i.name) + '</div>' +
+          '<div class="item-meta">' + lv(i) + ' · <b>secondary ' + i.secondary + '</b> · <span class="text-danger fw-bold">needs ' + i.need + '</span></div></div>' +
+          '<input class="form-control" type="number" inputmode="numeric" min="0" max="' + i.secondary + '" placeholder="0" data-t="' + i.id + '" value="' + (q || '') + '" aria-label="Move ' + esc(i.name) + ' to front of house"></div>';
+      }).join('');
+      if (none.length) h += '<div class="cat-head mt-3">Low, but none in the secondary store</div><div class="list">' + none.map(function (i) {
+        return '<div class="list-row"><div class="grow"><div class="ttl">' + esc(i.name) + '</div><div class="sub">' + lv(i) + ' · needs ' + i.need + '</div></div><span class="badge bg-danger">Order</span></div>';
+      }).join('') + '</div>';
+      qs('#secBody').innerHTML = h + '<div class="cart-bar" id="secBar"></div>';
+      bar();
+    }
+    function bar() {
+      var el = qs('#secBar'); if (!el) return;
+      var n = Object.keys(pick).length, units = Object.keys(pick).reduce(function (a, k) { return a + pick[k]; }, 0);
+      el.innerHTML = n ? '<button class="btn btn-success btn-lg" type="button"><span>Move ' + plural(units, 'unit') + ' to FOH (' + plural(n, 'item') + ')</span><span>→</span></button>' : '';
+    }
+    function paintAll() {
+      var q = SEC.q.toLowerCase(), last = null, h = '';
+      var list = items.filter(function (i) { return !q || (i.name + ' ' + i.category + ' ' + (i.code || '')).toLowerCase().indexOf(q) >= 0; });
+      list.forEach(function (i) {
+        if (i.category !== last) { if (last !== null) h += '</div>'; h += '<div class="cat-head">' + esc(i.category) + '</div><div class="list">'; last = i.category; }
+        h += '<button class="list-row" data-i="' + i.id + '"><div class="grow"><div class="ttl">' + esc(i.name) + '</div><div class="sub' + (i.low ? ' text-danger' : '') + '">' + lv(i) + (i.low ? ' · low' : '') + '</div></div>' +
+          '<div class="text-end"><div class="fs-4 fw-bold" style="line-height:1">' + i.secondary + '</div><div class="small text-muted">secondary</div></div></button>';
+      });
+      if (last !== null) h += '</div>';
+      qs('#secBody').innerHTML = '<div class="search-bar"><input class="form-control mb-2" id="secSearch" type="search" placeholder="Search items…" value="' + esc(SEC.q) + '"></div>' +
+        '<div class="d-flex gap-2 mb-3 flex-wrap"><a class="btn btn-outline-primary" href="#/secondary/receive">Receive a delivery</a><a class="btn btn-outline-primary" href="#/secondary/count">Count the store</a></div>' +
+        '<div id="secList">' + (h || '<div class="empty">' + (items.length ? 'Nothing matches.' : 'No items yet. Add items under Items & stock first.') + '</div>') + '</div>';
+      qs('#secSearch').addEventListener('input', debounce(function (e) { SEC.q = e.target.value; var pos = e.target.selectionStart; paintAll(); var s = qs('#secSearch'); s.focus(); try { s.setSelectionRange(pos, pos); } catch (_) {} }, 150));
+    }
+    async function paintLog() {
+      qs('#secBody').innerHTML = '<div class="empty">Loading…</div>';
+      if (!log) { try { log = await call('list_secondary_log', { p_limit: 100 }); } catch (e) { if (e.kind !== 'stale') errToast(e); return; } }
+      if (SEC.tab !== 'log') return;
+      qs('#secBody').innerHTML = log.length ? '<div class="list">' + log.map(function (g) {
+        var ch = (g.secondary_change > 0 ? '+' : '') + g.secondary_change + ' secondary' + (g.foh_change ? ', +' + g.foh_change + ' FOH' : '');
+        return '<div class="list-row"><span class="badge ' + secKindBadge(g.kind) + '" style="min-width:5rem">' + secKindLabel(g.kind) + '</span><div class="grow"><div class="ttl">' + esc(g.item) + '</div><div class="sub">' + esc(ch) + ' · ' + esc(when(g.created_at)) + (g.note ? ' · ' + esc(g.note) : '') + '</div></div></div>';
+      }).join('') + '</div>' : '<div class="empty">Nothing moved yet.</div>';
+    }
+    function paint() { tabs(); if (SEC.tab === 'all') paintAll(); else if (SEC.tab === 'log') paintLog(); else paintRestock(); }
+    async function reload() { log = null; items = await call('list_secondary'); initPick(); paint(); }
+    paint();
+    on($app, 'click', '#secTabs [data-t]', function (e, b) { SEC.tab = b.getAttribute('data-t'); paint(); });
+    on($app, 'input', 'input[data-t]', function (e, inp) {
+      var v = int(inp.value), it = items.find(function (i) { return i.id === inp.getAttribute('data-t'); });
+      if (v > it.secondary) { v = it.secondary; inp.value = v; }
+      if (v > 0) pick[it.id] = v; else delete pick[it.id];
+      inp.closest('.count-row').classList.toggle('is-counted', v > 0); bar();
+    });
+    on($app, 'click', '#secBar button', function () {
+      var lines = Object.keys(pick).map(function (id) { return { item: items.find(function (i) { return i.id === id; }), qty: pick[id] }; });
+      var w = sheet({ title: 'Move to front of house',
+        body: '<table class="table"><thead><tr><th>Item</th><th class="num">Move</th><th class="num">FOH after</th></tr></thead><tbody>' +
+          lines.map(function (l) { return '<tr><td>' + esc(l.item.name) + '</td><td class="num fw-bold">' + l.qty + '</td><td class="num">' + (l.item.on_hand + l.qty) + '</td></tr>'; }).join('') + '</tbody></table>' +
+          '<label class="form-label mt-2" for="secNote">Note <span class="fw-normal text-muted">(optional)</span></label><input class="form-control" id="secNote" maxlength="160" placeholder="e.g. weekly top-up">',
+        foot: '<button class="btn btn-outline-secondary" data-close>Back</button><button class="btn btn-success" id="secGo">Move stock</button>' });
+      qs('#secGo', w).addEventListener('click', async function (ev) {
+        ev.currentTarget.disabled = true;
+        try {
+          var r = await call('secondary_transfer', { p_lines: lines.map(function (l) { return { item_id: l.item.id, qty: l.qty }; }), p_note: qs('#secNote', w).value });
+          closeSheet(); toast(plural(r.units, 'unit') + ' moved to front of house'); pulse(); reload();
+        } catch (err) { ev.currentTarget.disabled = false; errToast(err); }
+      });
+    });
+    on($app, 'click', '[data-i]', function (e, b) { secItemSheet(items.find(function (i) { return i.id === b.getAttribute('data-i'); }), reload); });
+  }
+
+  // One item: move some to FOH, add stock, or set the count
+  function secItemSheet(it, done) {
+    var mode = it.low && it.secondary > 0 ? 'move' : (it.secondary > 0 ? 'move' : 'add');
+    function body() {
+      var label = { move: 'How many to move to the front of house?', add: 'How many are you adding to the secondary store?', set: 'What is the secondary store count now?' }[mode];
+      var val = mode === 'move' ? (it.low ? Math.min(it.need, it.secondary) : '') : mode === 'set' ? it.secondary : '';
+      return '<div class="d-flex gap-3 mb-3"><div class="card flex-fill text-center"><div class="card-body py-2"><div class="small text-muted">Front of house</div><div class="fs-3 fw-bold' + (it.low ? ' text-danger' : '') + '">' + it.on_hand + '</div><div class="small text-muted">' + (it.par > 0 ? 'par ' + it.par : 'no par') + '</div></div></div>' +
+        '<div class="card flex-fill text-center"><div class="card-body py-2"><div class="small text-muted">Secondary store</div><div class="fs-3 fw-bold">' + it.secondary + '</div><div class="small text-muted">' + esc(it.unit) + '</div></div></div></div>' +
+        '<div class="chips wrap mb-3" id="sMode">' + chipBtn('m', 'move', 'Move to FOH', mode === 'move') + chipBtn('m', 'add', 'Add stock', mode === 'add') + chipBtn('m', 'set', 'Set count', mode === 'set') + '</div>' +
+        '<label class="form-label" for="sQty">' + label + '</label><input class="form-control mb-1" id="sQty" type="number" inputmode="numeric" min="0" step="1" value="' + val + '"' + (mode === 'move' ? ' max="' + it.secondary + '"' : '') + '>' +
+        '<div class="form-text mb-3" id="sPrev"></div>' +
+        '<label class="form-label" for="sNote">Note <span class="fw-normal text-muted">(optional)</span></label><input class="form-control" id="sNote" maxlength="160">';
+    }
+    var w = sheet({ title: it.name, body: '<div id="sBody"></div>', foot: '<button class="btn btn-outline-secondary" data-close>Cancel</button><button class="btn btn-primary" id="sGo">Save</button>' });
+    function prev() {
+      var q = int(qs('#sQty', w).value) || 0, go = qs('#sGo', w), p = qs('#sPrev', w);
+      if (mode === 'move') { p.textContent = q > 0 ? 'Front of house becomes ' + (it.on_hand + q) + ', secondary becomes ' + Math.max(it.secondary - q, 0) + '.' : (it.secondary ? 'Up to ' + it.secondary + ' available.' : 'Nothing in the secondary store to move.'); go.disabled = !(q > 0 && q <= it.secondary); go.textContent = 'Move to FOH'; }
+      else if (mode === 'add') { p.textContent = q > 0 ? 'Secondary becomes ' + (it.secondary + q) + '.' : ''; go.disabled = !(q > 0); go.textContent = 'Add stock'; }
+      else { p.textContent = q !== it.secondary ? 'Secondary changes from ' + it.secondary + ' to ' + q + '.' : 'No change.'; go.disabled = (q === it.secondary) || qs('#sQty', w).value === ''; go.textContent = 'Save count'; }
+    }
+    function draw() { qs('#sBody', w).innerHTML = body(); prev(); }
+    draw();
+    on(w, 'click', '[data-m]', function (e, b) { mode = b.getAttribute('data-m'); draw(); });
+    on(w, 'input', '#sQty', prev);
+    qs('#sGo', w).addEventListener('click', async function (ev) {
+      var q = int(qs('#sQty', w).value) || 0, note = qs('#sNote', w).value, btn = ev.currentTarget; btn.disabled = true;
+      try {
+        if (mode === 'move') await call('secondary_transfer', { p_lines: [{ item_id: it.id, qty: q }], p_note: note });
+        else if (mode === 'add') await call('secondary_receive', { p_lines: [{ item_id: it.id, qty: q }], p_note: note });
+        else await call('secondary_count', { p_lines: [{ item_id: it.id, counted: q }], p_note: note });
+        closeSheet(); toast(mode === 'move' ? q + ' moved to front of house' : mode === 'add' ? q + ' added' : 'Count saved'); pulse(); done();
+      } catch (err) { btn.disabled = false; errToast(err); }
+    });
+  }
+
+  // Receive a delivery into, or count, the whole secondary store
+  async function viewSecondaryBulk(mode) {
+    loading();
+    var items = await call('list_secondary'), val = {}, q = '', isCount = mode === 'count';
+    render('<div class="page-title"><h4>' + (isCount ? 'Count the secondary store' : 'Receive into secondary store') + '</h4><a class="btn btn-sm btn-outline-secondary" href="#/secondary">Back</a></div>' +
+      '<p class="text-muted" style="margin-top:-.5rem">' + (isCount ? 'Type what you counted. Items you leave blank are left alone.' : 'Type how many of each item arrived. They go into the secondary store, not the front of house.') + '</p>' +
+      '<div class="search-bar"><input class="form-control" id="bSearch" type="search" placeholder="Search items…"></div>' +
+      '<div id="bList" class="item-list"></div><div class="cart-bar" id="bBar"></div>');
+    function paint() {
+      var ql = q.toLowerCase();
+      qs('#bList').innerHTML = items.filter(function (i) { return !ql || (i.name + ' ' + i.category).toLowerCase().indexOf(ql) >= 0; }).map(function (i) {
+        return '<div class="count-row' + (val[i.id] != null ? ' is-counted' : '') + '"><div class="grow"><div class="item-name">' + esc(i.name) + '</div>' +
+          '<div class="item-meta">' + esc(i.unit) + ' · in secondary ' + i.secondary + '</div></div>' +
+          '<input class="form-control" type="number" inputmode="numeric" min="0" placeholder="' + (isCount ? i.secondary : '0') + '" data-b="' + i.id + '" value="' + (val[i.id] != null ? val[i.id] : '') + '" aria-label="' + (isCount ? 'Counted ' : 'Received ') + esc(i.name) + '"></div>';
+      }).join('') || '<div class="empty">No items.</div>';
+    }
+    function bar() {
+      var n = Object.keys(val).length;
+      qs('#bBar').innerHTML = n ? '<button class="btn btn-success btn-lg" type="button"><span>' + (isCount ? 'Save count' : 'Add to secondary store') + ' (' + plural(n, 'line') + ')</span><span>→</span></button>' : '';
+    }
+    paint(); bar();
+    qs('#bSearch').addEventListener('input', debounce(function (e) { q = e.target.value; paint(); }, 120));
+    on($app, 'input', '[data-b]', function (e, inp) {
+      var v = int(inp.value), id = inp.getAttribute('data-b');
+      if (v != null && v >= 0 && (isCount || v > 0)) val[id] = v; else delete val[id];
+      inp.closest('.count-row').classList.toggle('is-counted', val[id] != null); bar();
+    });
+    on($app, 'click', '#bBar button', async function (e, b) {
+      b.disabled = true;
+      try {
+        var lines = Object.keys(val).map(function (id) { return isCount ? { item_id: id, counted: val[id] } : { item_id: id, qty: val[id] }; });
+        await call(isCount ? 'secondary_count' : 'secondary_receive', { p_lines: lines, p_note: isCount ? null : 'Delivery' });
+        toast(isCount ? 'Count saved' : 'Added to the secondary store'); SEC.tab = 'all'; location.hash = '#/secondary';
+      } catch (err) { b.disabled = false; errToast(err); }
+    });
+  }
+
   // ------------------------------------------------------------------
   //  BLIND STOCKTAKE
   // ------------------------------------------------------------------
@@ -1553,7 +1761,7 @@
       '<div class="tiles mb-3"><div class="tile"><div class="tile-n">' + r.lines.length + '</div><div class="tile-l">Counted</div></div>' +
         '<div class="tile' + (withVar.length ? ' is-warn' : '') + '"><div class="tile-n">' + withVar.length + '</div><div class="tile-l">With variance</div></div>' +
         '<div class="tile' + (net < 0 ? ' is-alert' : '') + '"><div class="tile-n">' + (net > 0 ? '+' : '') + net + '</div><div class="tile-l">Net units</div></div></div>' +
-      '<div class="d-flex gap-2 mb-3 no-print flex-wrap"><button class="btn btn-outline-primary" id="rpCsv">Download CSV</button><button class="btn btn-outline-primary" onclick="window.print()">Print</button></div>' +
+      '<div class="d-flex gap-2 mb-3 no-print flex-wrap"><button class="btn btn-outline-primary" id="rpCsv">Download CSV</button><button class="btn btn-outline-primary" data-act="print">Print</button></div>' +
       (r.lines.length ? '<div class="card mb-3"><div class="table-responsive"><table class="table table-stack"><thead><tr><th>Item</th><th class="num">System</th><th class="num">Counted</th><th class="num">Variance</th></tr></thead><tbody>' +
         r.lines.map(function (l) {
           return '<tr><td>' + esc(l.item) + '<div class="small text-muted fw-normal">' + esc(l.unit) + (l.code ? ' · ' + esc(l.code) : '') + '</div></td>' +
@@ -1591,7 +1799,7 @@
       '<div class="seg"><button data-v="sum" class="active">Totals by item</button><button data-v="det">Every entry</button></div>' +
       '<div class="card mb-3"><div class="table-responsive" id="trTable">' + tableHtml() + '</div></div>' +
       '<div class="d-flex gap-2 flex-wrap mb-3 no-print"><button class="btn btn-outline-primary" id="trCopy">Copy for Excel</button>' +
-      '<button class="btn btn-outline-primary" id="trCsv">Download CSV</button><button class="btn btn-outline-primary" onclick="window.print()">Print</button></div>' +
+      '<button class="btn btn-outline-primary" id="trCsv">Download CSV</button><button class="btn btn-outline-primary" data-act="print">Print</button></div>' +
       '<button class="btn btn-success btn-lg w-100 no-print" id="trMark">Mark as entered in TRACKS</button>');
     on($app, 'click', '[data-v]', function (e, b) { detail = b.getAttribute('data-v') === 'det'; qsa('[data-v]').forEach(function (x) { x.classList.toggle('active', x === b); }); qs('#trTable').innerHTML = tableHtml(); });
     function rows() {
@@ -1717,9 +1925,16 @@
         (!isNew && !p.active ? '<div class="col-12"><div class="alert alert-warning mb-0">' + esc(p.name) + ' was removed (left the depot). Press <b>Bring back</b> to let them sign in again.</div></div>' : '') +
         '<div class="col-12 small text-muted"><b>Administrators</b> can receive deliveries, run stocktakes, manage staff and send Depot Announcements. <b>Managers</b> can also see stock levels, items, reports, TRACKS entry and settings, and send TOI Broadcasts.</div>' +
         '</form>',
-      foot: (!isNew && p.id !== S.me.id ? (p.active ? '<button class="btn btn-outline-danger me-auto" id="pRemove">Remove (left depot)</button>'
+      foot: (!isNew && p.id !== S.me.id && p.active ? '<button class="btn btn-outline-secondary" id="pSignOut">Sign out devices</button>' : '') +
+        (!isNew && p.id !== S.me.id ? (p.active ? '<button class="btn btn-outline-danger me-auto" id="pRemove">Remove (left depot)</button>'
                                                       : '<button class="btn btn-success me-auto" id="pBack">Bring back</button>') : '') +
         '<button class="btn btn-outline-secondary" data-close>Cancel</button><button class="btn btn-primary" id="pSave">Save</button>'
+    });
+    var so = qs('#pSignOut', w);
+    if (so) so.addEventListener('click', async function () {
+      if (!(await confirmSheet('Sign ' + p.name + ' out?', '<p>' + esc(p.name) + ' is signed out on every phone and stops getting notifications there. Their PIN is unchanged, so they can sign straight back in.</p>', 'Sign out', true))) return;
+      try { var r = await call('signout_person', { p_staff_id: p.id }); toast(p.name + ' signed out' + (r && r.devices ? ' (' + plural(r.devices, 'device') + ')' : '')); }
+      catch (err) { errToast(err); }
     });
     var rmv = qs('#pRemove', w);
     if (rmv) rmv.addEventListener('click', async function () {
@@ -1963,7 +2178,7 @@
   // ------------------------------------------------------------------
   //  TOI ON DUTY card + Call TOI button
   // ------------------------------------------------------------------
-  var TOI_KINDS = [['coverage', 'Coverage'], ['test_train', 'Test train'], ['assessment', 'Assessment'], ['audits', 'Audits / Routes']];
+  var TOI_KINDS = [['coverage', 'Coverage'], ['test_train', 'Test train'], ['assessment', 'Assessment'], ['audits', 'Audits / Routes'], ['leave', 'Annual Leave']];
   function shiftWhen(iso) {
     var k = dayKey(iso), t = todayKey();
     if (k === t) return fmtTime(iso);
@@ -1971,7 +2186,7 @@
     return fmtDay(iso) + ' ' + fmtTime(iso);
   }
   function toiKindBadge(kind, label) {
-    var c = kind === 'coverage' ? 'background:#00768C;color:#fff' : kind === 'test_train' ? 'background:#FECA32;color:#000' : kind === 'assessment' ? 'background:#6AE3C1;color:#000' : 'background:#E4E1D8;color:#000';
+    var c = kind === 'coverage' ? 'background:#00768C;color:#fff' : kind === 'test_train' ? 'background:#FECA32;color:#000' : kind === 'assessment' ? 'background:#6AE3C1;color:#000' : kind === 'leave' ? 'background:#fff;color:#00576B;border:1px solid #00768C' : 'background:#E4E1D8;color:#000';
     return '<span class="badge" style="' + c + ';font-size:.85rem">' + esc(label) + '</span>';
   }
   function toiCardHtml(t) {
@@ -2003,9 +2218,30 @@
   // ----- Managers: My shifts -----
   function brisIso(date, time) { return date + 'T' + time + ':00+10:00'; }  // Brisbane has no daylight saving
   function brisToday() { return todayKey(); }
-  function brisNowTime() { return new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: TZ }); }
+  function brisNowTime() { return new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: TZ }); }
   function isoDate(iso) { return dayKey(iso); }
-  function isoTime(iso) { return new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: TZ }); }
+  function isoTime(iso) { return new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: TZ }); }
+  // 24-hour wording for the My shifts page
+  function when24(iso) {
+    var k = dayKey(iso), tk = todayKey();
+    if (k === tk) return isoTime(iso);
+    if (k === addDays(tk, 1)) return 'tomorrow ' + isoTime(iso);
+    return fmtDay(iso) + ' ' + isoTime(iso);
+  }
+  // Annual leave covers the whole day: midnight to midnight
+  function leaveRange(day) { return [brisIso(day, '00:00'), brisIso(addDays(day, 1), '00:00')]; }
+  // Understand 24-hour times typed any sensible way: 0530, 530, 5:30, 05.30, 17, 1745
+  function parseHM(s) {
+    s = String(s == null ? '' : s).trim();
+    var m, h, mi;
+    if ((m = /^(\d{1,2})\s*[:.hH]\s*(\d{2})$/.exec(s))) { h = +m[1]; mi = +m[2]; }
+    else if ((m = /^(\d{3,4})$/.exec(s))) { var dg = m[1].length === 3 ? '0' + m[1] : m[1]; h = +dg.slice(0, 2); mi = +dg.slice(2); }
+    else if ((m = /^(\d{1,2})$/.exec(s))) { h = +m[1]; mi = 0; }
+    else return null;
+    if (h === 24 && mi === 0) h = 0;
+    if (h > 23 || mi > 59) return null;
+    return pad2(h) + ':' + pad2(mi);
+  }
   // finish on/before start means it runs past midnight
   function shiftRange(date, start, finish) {
     var s = brisIso(date, start), e = brisIso(date, finish);
@@ -2026,30 +2262,49 @@
     return st;
   }
   // Type + length + start/finish. In "now" mode the start is fixed to the current time.
+  // Times are typed in 24-hour form (0530, 17:45), so there is no AM/PM to pick.
+  var SHIFT_HINT = 'VOCs and Summatives are <b>Assessment</b>. Any other shift shows to the crew as Audits / Routes.';
+  var LEAVE_HINT = '<b>Annual Leave</b> blocks out the whole day. You won\'t show as on duty. Tap every day you\'re away.';
   function shiftControls(st, nowMode) {
     var pf = nowMode ? 'now' : 'sh';   // unique ids: the on-duty card and the Add sheet can be on screen together
+    var kinds = TOI_KINDS.filter(function (k) { return !(nowMode && k[0] === 'leave'); });
+    function tbox(id, f, label, val, dis) {
+      return '<label class="form-label" for="' + id + '">' + label + '</label>' +
+        '<input class="form-control" type="text" inputmode="numeric" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="5" placeholder="e.g. 0530" id="' + id + '" data-f="' + f + '"' + (dis ? ' disabled' : '') + ' value="' + esc(val || '') + '">';
+    }
     return '<label class="form-label mb-1">Shift type</label>' +
-      '<div class="chips wrap mb-1" data-grp="kind">' + TOI_KINDS.map(function (k) { return chipBtn('k', k[0], k[1], st.kind === k[0]); }).join('') + '</div>' +
-      '<div class="form-text mb-3 mt-1">VOCs and Summatives are <b>Assessment</b>. Any other shift shows to the crew as Audits / Routes.</div>' +
+      '<div class="chips wrap mb-1" data-grp="kind">' + kinds.map(function (k) { return chipBtn('k', k[0], k[1], st.kind === k[0]); }).join('') + '</div>' +
+      '<div class="form-text mb-3 mt-1" data-f="hint">' + SHIFT_HINT + '</div>' +
+      '<div data-f="times">' +
       '<label class="form-label mb-1">Length</label>' +
       '<div class="chips wrap mb-3" data-grp="len">' + SHIFT_LENS.map(function (l) { return chipBtn('l', l[0], l[1], st.len === l[0]); }).join('') + '</div>' +
-      '<div class="row g-2 mb-1"><div class="col-6"><label class="form-label" for="' + pf + 'Start">' + (nowMode ? 'Start (now)' : 'Start') + '</label>' +
-        '<input class="form-control" type="time" id="' + pf + 'Start" data-f="start" required' + (nowMode ? ' disabled' : '') + ' value="' + esc(st.start) + '"></div>' +
-      '<div class="col-6"><label class="form-label" for="' + pf + 'End">Finish</label><input class="form-control" type="time" id="' + pf + 'End" data-f="end" required value="' + esc(st.end || '') + '"></div></div>' +
-      '<div class="form-text mb-3" data-f="note"></div>';
+      '<div class="row g-2 mb-1"><div class="col-6">' + tbox(pf + 'Start', 'start', nowMode ? 'Start (now, 24 h)' : 'Start (24 h)', st.start, nowMode) + '</div>' +
+      '<div class="col-6">' + tbox(pf + 'End', 'end', 'Finish (24 h)', st.end, false) + '</div></div>' +
+      '<div class="form-text mb-3" data-f="note"></div></div>';
   }
   // Wire the chips and time boxes to the state object; onChange runs after every change
   function bindShiftControls(root, st, onChange) {
+    var se = qs('[data-f="start"]', root), ee = qs('[data-f="end"]', root);
     function refresh() {
-      var m = lenMins(st.len);
-      if (m != null) st.end = addMinsHM(st.start, m);
+      var leave = st.kind === 'leave', m = lenMins(st.len);
+      if (m != null) st.end = st.start ? addMinsHM(st.start, m) : '';
       qsa('[data-k]', root).forEach(function (b) { var on = b.getAttribute('data-k') === st.kind; b.classList.toggle('active', on); b.setAttribute('aria-pressed', on); });
       qsa('[data-l]', root).forEach(function (b) { var on = b.getAttribute('data-l') === st.len; b.classList.toggle('active', on); b.setAttribute('aria-pressed', on); });
-      var se = qs('[data-f="start"]', root), ee = qs('[data-f="end"]', root);
-      if (!se.disabled) se.value = st.start;
-      ee.value = st.end || ''; ee.readOnly = st.len !== 'custom';
+      qs('[data-f="hint"]', root).innerHTML = leave ? LEAVE_HINT : SHIFT_HINT;
+      qs('[data-f="times"]', root).hidden = leave;
+      if (!se.disabled && st.start && document.activeElement !== se) se.value = st.start;
+      if (st.len !== 'custom') ee.value = st.end || '';
+      else if (st.end && document.activeElement !== ee) ee.value = st.end;
+      ee.readOnly = st.len !== 'custom';
+      // a hidden box must never block the form, and a bad time must
+      se.setCustomValidity(leave || st.start ? '' : 'Enter a 24-hour time, like 0530');
+      ee.setCustomValidity(leave || st.end ? '' : 'Enter a 24-hour time, like 1355');
+      se.classList.toggle('is-invalid', !leave && !st.start && se.value !== '' && document.activeElement !== se);
+      ee.classList.toggle('is-invalid', !leave && !st.end && ee.value !== '' && document.activeElement !== ee && st.len === 'custom');
       var nx = st.end && st.start && st.end <= st.start;
-      qs('[data-f="note"]', root).textContent = st.len === 'custom' ? 'Set any start and finish. A finish earlier than the start means the next morning.' : (nx ? 'Finishes the next morning.' : '');
+      var bad = !leave && ((!st.start && se.value !== '' && !se.disabled && document.activeElement !== se) || (st.len === 'custom' && !st.end && ee.value !== '' && document.activeElement !== ee));
+      qs('[data-f="note"]', root).textContent = bad ? 'Use 24-hour time, like 0530 or 17:45.' :
+        (st.len === 'custom' ? 'Type any start and finish in 24-hour time. A finish earlier than the start means the next morning.' : (nx ? 'Finishes the next morning.' : ''));
       if (onChange) onChange();
     }
     on(root, 'click', '[data-k]', function (e, b) {
@@ -2058,38 +2313,65 @@
       refresh();
     });
     on(root, 'click', '[data-l]', function (e, b) { st.len = b.getAttribute('data-l'); st.lenTouched = true; refresh(); });
-    qs('[data-f="start"]', root).addEventListener('input', function (e) { st.start = e.target.value; refresh(); });
-    qs('[data-f="end"]', root).addEventListener('input', function (e) { st.end = e.target.value; refresh(); });
+    // While typing, only take a time once it looks finished (4 digits, or 5:30 style); on leaving the box, take whatever is sensible
+    function bindTime(inp, key) {
+      inp.addEventListener('input', function () {
+        var raw = inp.value.trim();
+        if (/^\d{4}$|^\d{1,2}[:.]\d{2}$/.test(raw)) { var v = parseHM(raw); if (v) { st[key] = v; refresh(); return; } }
+        st[key] = ''; refresh();
+      });
+      inp.addEventListener('change', function () {
+        var v = parseHM(inp.value);
+        st[key] = v || '';
+        if (v) inp.value = v;
+        refresh();
+      });
+    }
+    bindTime(se, 'start'); bindTime(ee, 'end');
     refresh();
   }
   function shiftPref() { return LS.get('shiftPref', null) || {}; }
-  function rememberShift(st) { LS.set('shiftPref', { kind: st.kind, len: st.len, start: st.start, end: st.end }); }
+  function rememberShift(st) { if (st.kind === 'leave') return; LS.set('shiftPref', { kind: st.kind, len: st.len, start: st.start, end: st.end }); }
 
 
   async function viewShifts() {
     loading();
     var d = await call('my_shifts');
-    var cur = d.shifts.find(function (x) { return x.now; });
-    var upcoming = d.shifts.filter(function (x) { return !x.now && new Date(x.ends_at) > new Date(); });
+    var cur = d.shifts.find(function (x) { return x.now && x.kind !== 'leave'; });
+    var onLeave = !cur && d.shifts.find(function (x) { return x.now && x.kind === 'leave'; });
+    var upcoming = d.shifts.filter(function (x) { return (!x.now || x.kind === 'leave') && new Date(x.ends_at) > new Date(); });
+    // consecutive leave days are shown as one row
+    var rows = [];
+    upcoming.forEach(function (x) {
+      var last = rows[rows.length - 1];
+      if (x.kind === 'leave' && last && last.kind === 'leave' && last.ends_at === x.starts_at) { last.ends_at = x.ends_at; last.ids.push(x.id); last.days++; if (!last.note) last.note = x.note; }
+      else rows.push({ id: x.id, ids: [x.id], days: 1, kind: x.kind, kind_label: x.kind_label, starts_at: x.starts_at, ends_at: x.ends_at, note: x.note, source: x.source });
+    });
     var pf = shiftPref(), nowSt = { kind: pf.kind || 'audits', len: pf.len === 'long' ? 'long' : 'std', start: brisNowTime(), end: '', lenTouched: !!pf.len };
     render('<div class="page-title"><h4>My shifts</h4></div>' +
-      '<p class="small text-muted">Everyone sees a <b>TOI on duty</b> card with a <b>Call TOI</b> button while you\'re on a shift. Coverage, Test train and Assessment show by name, and any other shift shows as <b>Audits / Routes</b>. When you\'re off duty, the button disappears.</p>' +
+      '<p class="small text-muted">Everyone sees a <b>TOI on duty</b> card with a <b>Call TOI</b> button while you\'re on a shift. Coverage, Test train and Assessment show by name, and any other shift shows as <b>Audits / Routes</b>. Times are 24-hour. Annual Leave blocks out whole days and never shows you as on duty. When you\'re off duty, the button disappears.</p>' +
       '<div class="card mb-3"><div class="card-header">📞 Your phone number</div><div class="card-body">' +
         '<div class="d-flex gap-2"><input class="form-control" id="shPhone" type="tel" inputmode="tel" maxlength="20" placeholder="04xx xxx xxx" value="' + esc(d.phone || '') + '">' +
         '<button class="btn btn-primary" id="shPhoneSave">Save</button></div>' +
         '<div class="form-text">Only shown to signed-in crew, and only while you\'re on duty.</div></div></div>' +
       (cur
         ? '<div class="card mb-3" style="border:2px solid #00AF9E"><div class="card-body"><div class="d-flex align-items-center gap-2 mb-1"><span class="toi-dot on"></span><b>You\'re on duty</b> ' + toiKindBadge(cur.kind, cur.kind_label) + '</div>' +
-          '<div class="small text-muted mb-2">Until ' + esc(shiftWhen(cur.ends_at)) + '</div>' +
+          '<div class="small text-muted mb-2">Until ' + esc(when24(cur.ends_at)) + '</div>' +
           (cur.source === 'roster' ? '<div class="small text-muted mb-2">From your roster. Going off duty early or changing it here overrides the roster.</div>' : '') +
           '<div class="d-flex gap-2"><button class="btn btn-outline-secondary" data-edit="' + cur.id + '">Change</button><button class="btn btn-dark flex-grow-1" id="shOff">Go off duty now</button></div></div></div>'
+        : onLeave
+        ? '<div class="card mb-3" style="border:2px solid #00768C"><div class="card-body"><div class="d-flex align-items-center gap-2 mb-1"><b>You\'re on leave today</b> ' + toiKindBadge('leave', 'Annual Leave') + '</div>' +
+          '<div class="small text-muted">You don\'t show as on duty. Working today after all? Remove today from your leave below.</div></div></div>'
         : '<div class="card mb-3"><div class="card-header">On duty now</div><div class="card-body" id="nowBox">' + shiftControls(nowSt, true) +
           '<button class="btn btn-primary w-100" id="shOn">Go on duty now</button></div></div>') +
-      '<div class="d-flex justify-content-between align-items-center"><div class="section-title mb-0">Coming up</div><button class="btn btn-sm btn-primary" id="shAdd">+ Add shifts</button></div>' +
-      '<div class="mt-2">' + (upcoming.length ? upcoming.map(function (x) {
-        return '<div class="list-row" style="border:1px solid var(--qr-line);border-radius:.5rem;margin-bottom:.5rem"><div class="grow"><div class="ttl">' + esc(fmtDay(x.starts_at)) + ', ' + esc(fmtTime(x.starts_at)) + ' – ' + esc(shiftWhen(x.ends_at).replace('tomorrow ', '')) +
-          (dayKey(x.ends_at) !== dayKey(x.starts_at) ? ' <span class="small text-muted">(next day)</span>' : '') + '</div><div class="sub">' + toiKindBadge(x.kind, x.kind_label) + (x.source === 'roster' ? ' <span class="badge bg-light text-dark border">From roster</span>' : '') + (x.note ? ' ' + esc(x.note) : '') + '</div></div>' +
-          '<button class="btn btn-sm btn-outline-secondary" data-edit="' + x.id + '">Edit</button></div>';
+      '<div class="d-flex justify-content-between align-items-center"><div class="section-title mb-0">Coming up</div><button class="btn btn-sm btn-primary" id="shAdd">+ Add shifts / leave</button></div>' +
+      '<div class="mt-2">' + (rows.length ? rows.map(function (x) {
+        var lv = x.kind === 'leave', sk = dayKey(x.starts_at), ek = dayKey(x.ends_at), ttl;
+        if (lv) { var lastDay = addDays(ek, -1); ttl = esc(fmtDay(x.starts_at)) + (lastDay !== sk ? ' – ' + esc(fmtDay(brisIso(lastDay, '12:00'))) : '') + ' <span class="small text-muted">(' + plural(x.days, 'day') + ')</span>'; }
+        else ttl = esc(fmtDay(x.starts_at)) + ', ' + isoTime(x.starts_at) + ' – ' + isoTime(x.ends_at) + (ek !== sk ? ' <span class="small text-muted">(next day)</span>' : '');
+        return '<div class="list-row" style="border:1px solid var(--qr-line);border-radius:.5rem;margin-bottom:.5rem"><div class="grow"><div class="ttl">' + ttl + '</div><div class="sub">' + toiKindBadge(x.kind, x.kind_label) + (x.source === 'roster' ? ' <span class="badge bg-light text-dark border">From roster</span>' : '') + (x.note ? ' ' + esc(x.note) : '') + '</div></div>' +
+          (lv ? '<button class="btn btn-sm btn-outline-danger" data-leave="' + x.ids.join(',') + '" data-days="' + x.days + '">Remove</button>'
+              : '<button class="btn btn-sm btn-outline-secondary" data-edit="' + x.id + '">Edit</button>') + '</div>';
       }).join('') : '<div class="empty">No shifts coming up. Add them here, or link your roster below.</div>') + '</div>' +
       '<div id="rosterLink" class="mt-4"></div>');
     paintRosterLink();
@@ -2113,6 +2395,12 @@
     });
     qs('#shAdd').addEventListener('click', function () { shiftSheet(null, d.shifts); });
     on($app, 'click', '[data-edit]', function (e, b) { shiftSheet(d.shifts.find(function (x) { return x.id === +b.getAttribute('data-edit'); }), d.shifts); });
+    on($app, 'click', '[data-leave]', async function (e, b) {
+      var ids = b.getAttribute('data-leave').split(','), n = +b.getAttribute('data-days');
+      if (!(await confirmSheet('Remove this leave?', '<p>' + (n > 1 ? 'All ' + n + ' days of this leave' : 'This day of leave') + ' will be removed.</p>', 'Remove', true))) return;
+      try { for (var i = 0; i < ids.length; i++) await call('delete_shift', { p_id: +ids[i] }, { bg: true }); toast('Leave removed'); pulse(); viewShifts(); }
+      catch (err) { errToast(err); viewShifts(); }
+    });
   }
 
   // ----- Roster link (shift calendar on SharePoint -> Kippa Crew) -----
@@ -2173,20 +2461,20 @@
       }
       return h + '</div><div class="form-text mt-1">A dot means you already have a shift that day.</div>';
     }
-    var w = sheet({ title: x ? 'Edit shift' : 'Add shifts',
-      body: '<form id="shForm" onsubmit="return false">' + shiftControls(st, false) +
+    var w = sheet({ title: x ? 'Edit shift' : 'Add shifts or leave',
+      body: '<form id="shForm">' + shiftControls(st, false) +
         (x ? '<div class="mb-3"><label class="form-label" for="shDate">Date</label><input class="form-control" type="date" id="shDate" required value="' + esc(isoDate(x.starts_at)) + '"></div>'
-           : '<label class="form-label mb-1">Days <span class="fw-normal text-muted">(tap each day you\'re working)</span></label><div id="shGrid" class="mb-3"></div>') +
+           : '<label class="form-label mb-1">Days <span class="fw-normal text-muted">(tap each day)</span></label><div id="shGrid" class="mb-3"></div>') +
         (x && x.source === 'roster' ? '<div class="small text-muted mb-3">This shift came from your roster. Changing it here makes it yours; Remove hides it even if the roster still has it.</div>' : '') +
         '<label class="form-label" for="shNote">Note <span class="text-muted fw-normal">(only you see this)</span></label><input class="form-control" id="shNote" maxlength="200" value="' + esc(x && x.note || '') + '"></form>',
       foot: (x ? '<button class="btn btn-outline-danger" id="shDel">' + (x.source === 'roster' ? 'Remove' : 'Delete') + '</button>' : '<button class="btn btn-outline-secondary" data-close>Cancel</button>') +
-        '<button class="btn btn-primary" id="shSave">' + (x ? 'Save' : 'Add shifts') + '</button>' });
+        '<button class="btn btn-primary" id="shSave">' + (x ? 'Save' : 'Add') + '</button>' });
     var save = qs('#shSave', w);
     function summary() {
       if (x) return;
       var n = Object.keys(sel).length, kind = (TOI_KINDS.find(function (k) { return k[0] === st.kind; }) || [])[1];
       save.disabled = !n;
-      save.textContent = n ? 'Add ' + plural(n, 'shift') + ' · ' + kind + ' · ' + (st.start || '–') + '–' + (st.end || '–') : 'Pick the days';
+      save.textContent = !n ? 'Pick the days' : st.kind === 'leave' ? 'Add ' + plural(n, 'day') + ' of Annual Leave' : 'Add ' + plural(n, 'shift') + ' · ' + kind + ' · ' + (st.start || '–') + '–' + (st.end || '–');
     }
     if (!x) {
       var paintGrid = function () { qs('#shGrid', w).innerHTML = gridHtml(); summary(); };
@@ -2207,13 +2495,14 @@
       }
       var days = Object.keys(sel).sort(), ok = 0, fails = [];
       for (var i = 0; i < days.length; i++) {
-        var rr = shiftRange(days[i], st.start, st.end);
+        var rr = st.kind === 'leave' ? leaveRange(days[i]) : shiftRange(days[i], st.start, st.end);
         try { await call('save_shift', { p_starts: rr[0], p_ends: rr[1], p_kind: st.kind, p_note: note }, { bg: true }); ok++; }
         catch (err) { fails.push(fmtDay(brisIso(days[i], '12:00')) + ': ' + (err.message || err)); }
       }
       rememberShift(st); closeSheet(); pulse(); viewShifts();
-      if (fails.length) toast((ok ? plural(ok, 'shift') + ' added. ' : '') + 'Skipped ' + fails.join('; '), true);
-      else toast(plural(ok, 'shift') + ' added');
+      var what = st.kind === 'leave' ? 'day' : 'shift';
+      if (fails.length) toast((ok ? plural(ok, what) + ' added. ' : '') + 'Skipped ' + fails.join('; '), true);
+      else toast(plural(ok, what) + (st.kind === 'leave' ? ' of leave added' : ' added'));
     });
     var del = qs('#shDel', w);
     if (del) del.addEventListener('click', async function () {
