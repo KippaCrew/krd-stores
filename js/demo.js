@@ -173,6 +173,17 @@
   }
   function staffName(db, id) { var s = db.staff.find(function (x) { return x.id === id; }); return s ? s.name : null; }
   function itemById(db, id) { return db.items.find(function (i) { return i.id === id; }); }
+  // The secondary store is created the first time it is used (stock levels start at a few times par)
+  function secInit(db) {
+    if (db.secondary) return;
+    db.secondary = {}; db.secLog = []; db.nextSecLog = 1;
+    db.items.forEach(function (i) { if (i.active) db.secondary[i.id] = i.par > 0 ? i.par * 2 + 3 : 8; });
+    // one item with nothing left, so the demo shows both cases
+    var low = db.items.find(function (i) { return i.active && i.par > 0 && i.on_hand <= i.par; }); if (low) db.secondary[low.id] = 0;
+  }
+  function secLog(db, item, kind, change, foh, note) {
+    db.secLog.push({ id: db.nextSecLog++, item_id: item.id, kind: kind, secondary_change: change, foh_change: foh, note: (note || '').trim().slice(0, 160) || null, created_at: now() });
+  }
   function suggest(i) { return Math.max((i.order_up_to != null ? i.order_up_to : i.par * 2) - i.on_hand, 1); }
   function itemJson(i, admin) {
     if (admin) return { id: i.id, name: i.name, category: i.category, unit: i.unit, code: i.code, on_hand: i.on_hand, par: i.par,
@@ -264,10 +275,10 @@
   // ---- TOI on duty (mirror of schema.sql) ----
   function todayKeyB() { return new Date().toLocaleDateString('en-CA', { timeZone: 'Australia/Brisbane' }); }
   function addDaysKey(k, d) { var x = new Date(k + 'T12:00:00+10:00'); x.setUTCDate(x.getUTCDate() + d); return x.toLocaleDateString('en-CA', { timeZone: 'Australia/Brisbane' }); }
-  function toiLabel(k) { return k === 'coverage' ? 'Coverage' : k === 'test_train' ? 'Test train' : k === 'assessment' ? 'Assessment' : 'Audits / Routes'; }
+  function toiLabel(k) { return k === 'coverage' ? 'Coverage' : k === 'test_train' ? 'Test train' : k === 'assessment' ? 'Assessment' : k === 'leave' ? 'Annual Leave' : 'Audits / Routes'; }
   function toiNow(db) {
     var n = Date.now(), mgr = function (id) { return db.staff.find(function (s) { return s.id === id && s.active && s.role === 'admin'; }); };
-    var live = db.shifts.filter(function (t) { return !t.hidden; });
+    var live = db.shifts.filter(function (t) { return !t.hidden && t.kind !== 'leave'; });
     var tmr2 = new Date(addDaysKey(todayKeyB(), 2) + 'T00:00:00+10:00');
     var on = live.filter(function (t) { return mgr(t.staff_id) && new Date(t.starts_at) <= n && new Date(t.ends_at) > n; })
       .sort(function (a, b) { return a.starts_at.localeCompare(b.starts_at); })
@@ -305,17 +316,32 @@
     login: function (db, a) {
       var s = db.staff.find(function (x) { return x.id === a.p_staff_id && x.active; });
       if (!s) fail('Unknown person.');
-      if (s.locked_until && new Date(s.locked_until) > new Date()) fail('Too many wrong PINs. Try again in ' + Math.ceil((new Date(s.locked_until) - new Date()) / 60000) + ' min.');
+      if (s.locked_until && new Date(s.locked_until) > new Date()) fail(s.role === 'admin' ? 'LOCKED: Too many wrong PINs. Another Manager needs to reset your PIN.' : 'LOCKED: Too many wrong PINs. Ask your manager to reset your PIN.');
       if (s.pin !== a.p_pin) {
         s.failed = (s.failed || 0) + 1;
-        if (s.failed >= 5) { s.locked_until = new Date(Date.now() + 5 * 60000).toISOString(); return { error: 'Too many wrong PINs. Locked for 5 minutes.' }; }
-        return { error: 'Wrong PIN. Please try again.' };
+        var left = 3 - s.failed;
+        if (left <= 0) s.locked_until = '9999-12-31T00:00:00.000Z';   // locked until a PIN reset
+        return { error: left <= 0 ? 'LOCKED: That was the 3rd wrong PIN. Your account is locked until your manager resets your PIN.'
+                 : left === 1 ? 'Wrong PIN. You have 1 try left before your account is locked.' : 'Wrong PIN. You have ' + left + ' tries left before your account is locked.', locked: left <= 0, left: Math.max(left, 0) };
       }
       s.failed = 0; s.locked_until = null; s.last_login = now();
       var t = uid(); db.sessions[t] = s.id;
       return { token: t, me: meJson(s) };
     },
     logout: function (db, a) { delete db.sessions[a.p_token]; },
+    logout_all: function (db, a) {
+      var s = auth(db, a.p_token), n = 0;
+      Object.keys(db.sessions).forEach(function (k) { if (db.sessions[k] === s.id) { delete db.sessions[k]; n++; } });
+      return { devices: n };
+    },
+    signout_person: function (db, a) {
+      var me = authOffice(db, a.p_token), t = db.staff.find(function (x) { return x.id === a.p_staff_id; }), n = 0;
+      if (!t) fail('Person not found.');
+      if (me.role === 'administrator' && t.role === 'admin') fail('Only a Manager can sign a Manager out.');
+      if (t.id === me.id) fail('To sign yourself out of other devices, use Me → Sign out of all devices.');
+      Object.keys(db.sessions).forEach(function (k) { if (db.sessions[k] === t.id) { delete db.sessions[k]; n++; } });
+      return { name: t.name, devices: n };
+    },
     whats_new_pending: function (db, a) {
       var s = auth(db, a.p_token);
       return pendingNotes(db, s).map(function (n) { return noteJson(db, n, s); });
@@ -380,9 +406,15 @@
     },
     change_my_pin: function (db, a) {
       var s = auth(db, a.p_token);
-      if (s.pin !== a.p_old) fail('Current PIN is wrong.');
+      if (s.pin !== a.p_old) {
+        s.failed = (s.failed || 0) + 1;
+        var left = 3 - s.failed;
+        if (left <= 0) { s.locked_until = '9999-12-31T00:00:00.000Z'; Object.keys(db.sessions).forEach(function (k) { if (db.sessions[k] === s.id) delete db.sessions[k]; }); }
+        return { error: left <= 0 ? 'LOCKED: That was the 3rd wrong PIN. Your account is locked until your manager resets your PIN.' : 'Current PIN is wrong. You have ' + left + (left === 1 ? ' try' : ' tries') + ' left before your account is locked.', locked: left <= 0 };
+      }
       if (!/^[0-9]{4,8}$/.test(a.p_new || '')) fail('PIN must be 4 to 8 digits.');
-      s.pin = a.p_new;
+      s.pin = a.p_new; s.failed = 0;
+      return { ok: true };
     },
     list_items: function (db, a) {
       var s = auth(db, a.p_token);
@@ -492,6 +524,60 @@
         i.on_hand += q; addTx(db, i, s, 'receive', q, (a.p_note || '').trim() || null); n++;
       });
       refreshAlerts(db); return { lines: n };
+    },
+    // ----- Secondary store (Manager only) -----
+    list_secondary: function (db, a) {
+      auth(db, a.p_token, true); secInit(db);
+      return db.items.filter(function (i) { return i.active; }).sort(sortItems).map(function (i) {
+        var low = i.par > 0 && i.on_hand <= i.par;
+        return { id: i.id, name: i.name, category: i.category, unit: i.unit, code: i.code || null, on_hand: i.on_hand, par: i.par, order_up_to: i.order_up_to,
+                 low: low, secondary: db.secondary[i.id] || 0, need: low ? suggest(i) : 0, img: null };
+      });
+    },
+    secondary_receive: function (db, a) {
+      auth(db, a.p_token, true); secInit(db); var n = 0;
+      if (!Array.isArray(a.p_lines) || !a.p_lines.length) fail('Nothing selected.');
+      a.p_lines.forEach(function (l) {
+        var q = int(l.qty, 0); if (!q) return;
+        if (q < 0 || q > 100000) fail('Invalid quantity.');
+        var i = itemById(db, l.item_id); if (!i || !i.active) fail('Item not found.');
+        db.secondary[i.id] = (db.secondary[i.id] || 0) + q; secLog(db, i, 'receive', q, 0, a.p_note); n++;
+      });
+      return { lines: n };
+    },
+    secondary_count: function (db, a) {
+      auth(db, a.p_token, true); secInit(db); var n = 0;
+      if (!Array.isArray(a.p_lines) || !a.p_lines.length) fail('Nothing to save.');
+      a.p_lines.forEach(function (l) {
+        var v = int(l.counted, null); if (v == null) return;
+        if (v < 0 || v > 1000000) fail('Invalid count.');
+        var i = itemById(db, l.item_id); if (!i || !i.active) fail('Item not found.');
+        var old = db.secondary[i.id] || 0; if (v === old) return;
+        db.secondary[i.id] = v; secLog(db, i, 'count', v - old, 0, (a.p_note || '').trim() || 'Count'); n++;
+      });
+      return { lines: n };
+    },
+    secondary_transfer: function (db, a) {
+      var s = auth(db, a.p_token, true); secInit(db); var n = 0, units = 0;
+      if (!Array.isArray(a.p_lines) || !a.p_lines.length) fail('Nothing selected.');
+      a.p_lines.forEach(function (l) {
+        var q = int(l.qty, 0); if (!q) return;
+        if (q < 0 || q > 100000) fail('Invalid quantity.');
+        var i = itemById(db, l.item_id); if (!i || !i.active) fail('Item not found.');
+        var have = db.secondary[i.id] || 0;
+        if (q > have) fail(i.name + ': only ' + have + ' in the secondary store.');
+        var note = (a.p_note || '').trim().slice(0, 160);
+        db.secondary[i.id] = have - q; i.on_hand += q;
+        addTx(db, i, s, 'receive', q, 'From secondary store' + (note ? ' · ' + note : ''));
+        secLog(db, i, 'transfer', -q, q, note); n++; units += q;
+      });
+      refreshAlerts(db); return { lines: n, units: units };
+    },
+    list_secondary_log: function (db, a) {
+      auth(db, a.p_token, true); secInit(db);
+      return db.secLog.slice().sort(function (x, y) { return y.id - x.id; }).slice(0, Math.min(Math.max(int(a.p_limit, 60), 1), 500)).map(function (g) {
+        var i = itemById(db, g.item_id); return { id: g.id, kind: g.kind, secondary_change: g.secondary_change, foh_change: g.foh_change, note: g.note, created_at: g.created_at, item: i ? i.name : '?', unit: i ? i.unit : '' };
+      });
     },
     list_transactions: function (db, a) {
       auth(db, a.p_token, true);
@@ -850,7 +936,7 @@
       if (!a.p_starts || !a.p_ends) fail('Start and finish are required.');
       if (en <= st) fail('The finish must be after the start.');
       if (en - st > 86400000) fail('A shift can\'t be longer than 24 hours.');
-      if (['coverage', 'test_train', 'assessment', 'audits'].indexOf(a.p_kind) < 0) fail('Choose the shift type.');
+      if (['coverage', 'test_train', 'assessment', 'audits', 'leave'].indexOf(a.p_kind) < 0) fail('Choose the shift type.');
       if (db.shifts.some(function (t) { return t.staff_id === s.id && t.id !== a.p_id && t.source !== 'roster' && !t.hidden && new Date(t.starts_at) < en && new Date(t.ends_at) > st; })) fail('That overlaps another of your shifts.');
       db.shifts.forEach(function (t) { if (t.staff_id === s.id && t.id !== a.p_id && t.source === 'roster' && new Date(t.starts_at) < en && new Date(t.ends_at) > st) t.hidden = true; });
       var x;
@@ -877,8 +963,8 @@
     },
     end_shift_now: function (db, a) {
       var s = auth(db, a.p_token, true), n = Date.now();
-      db.shifts = db.shifts.filter(function (t) { return !(t.staff_id === s.id && t.source !== 'roster' && new Date(t.starts_at) > n - 60000 && new Date(t.starts_at) <= n && new Date(t.ends_at) > n); });
-      db.shifts.forEach(function (t) { if (t.staff_id === s.id && !t.hidden && new Date(t.starts_at) <= n && new Date(t.ends_at) > n) { t.ends_at = now(); t.source = 'manual'; } });
+      db.shifts = db.shifts.filter(function (t) { return !(t.staff_id === s.id && t.kind !== 'leave' && t.source !== 'roster' && new Date(t.starts_at) > n - 60000 && new Date(t.starts_at) <= n && new Date(t.ends_at) > n); });
+      db.shifts.forEach(function (t) { if (t.staff_id === s.id && !t.hidden && t.kind !== 'leave' && new Date(t.starts_at) <= n && new Date(t.ends_at) > n) { t.ends_at = now(); t.source = 'manual'; } });
     },
     save_my_phone: function (db, a) {
       var s = auth(db, a.p_token, true), v = String(a.p_phone || '').trim();

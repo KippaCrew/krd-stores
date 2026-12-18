@@ -15,8 +15,10 @@
 --  * The one exception is tracks_inbound(), which TRACKS calls. It needs
 --    the secret link key from Settings > TRACKS link, and can only add or
 --    cancel uniform collection tickets.
---  * PINs are stored as bcrypt hashes. 5 wrong PINs locks that person for
---    5 minutes.
+--  * PINs are stored as bcrypt hashes. 3 wrong PINs in a row locks that
+--    person until a Manager (or Administrator, for crew) resets their PIN.
+--  * Sign-ins expire after a few days unused (see krd_private.session_days),
+--    and anyone can sign out of every device from Me.
 --  * Internal helpers live in the "krd_private" schema, which the API
 --    cannot see.
 -- =====================================================================
@@ -71,7 +73,7 @@ create table if not exists public.sessions (
   staff_id   uuid not null references public.staff(id) on delete cascade,
   created_at timestamptz not null default now(),
   last_seen  timestamptz not null default now(),
-  expires_at timestamptz not null default now() + interval '120 days'
+  expires_at timestamptz not null default now() + interval '30 days'
 );
 create index if not exists sessions_staff_idx on public.sessions(staff_id);
 
@@ -234,6 +236,11 @@ end $$;
 create or replace function krd_private.err(msg text) returns void
 language plpgsql as $$ begin raise exception using message = msg, errcode = 'P0001'; end $$;
 
+-- How many days a sign-in lasts without being used (it renews each time the app is used).
+-- Crew: 30 days. Managers and Administrators: 7 days. Change the numbers here to suit.
+create or replace function krd_private.session_days(p_role text) returns int
+language sql immutable as $$ select case when p_role in ('admin','administrator') then 7 else 30 end $$;
+
 -- Validates a session token; returns the staff row. Raises SESSION_EXPIRED / ADMIN_ONLY.
 create or replace function krd_private.auth(p_token uuid, p_admin boolean default false)
 returns public.staff
@@ -246,7 +253,7 @@ begin
   if not found then perform krd_private.err('SESSION_EXPIRED'); end if;
   if s.must_change_pin then perform krd_private.err('PIN_CHANGE_REQUIRED'); end if;
   if p_admin and s.role <> 'admin' then perform krd_private.err('ADMIN_ONLY'); end if;
-  update public.sessions set last_seen = now(), expires_at = now() + interval '120 days'
+  update public.sessions set last_seen = now(), expires_at = now() + make_interval(days => krd_private.session_days(s.role))
    where token = p_token and last_seen < now() - interval '1 hour';
   return s;
 end $$;
@@ -428,26 +435,31 @@ $$;
 
 create or replace function public.login(p_staff_id uuid, p_pin text)
 returns jsonb language plpgsql security definer set search_path = public, extensions as $$
-declare s public.staff; v_token uuid;
+declare s public.staff; v_token uuid; v_left int;
 begin
   select * into s from public.staff where id = p_staff_id and active for update;
   if not found then perform krd_private.err('Unknown person.'); end if;
+  -- locked after 3 wrong PINs: stays locked until someone resets the PIN
   if s.locked_until is not null and s.locked_until > now() then
-    perform krd_private.err(format('Too many wrong PINs. Try again in %s min.',
-                            ceil(extract(epoch from (s.locked_until - now())) / 60)));
+    perform krd_private.err(case when s.role = 'admin'
+      then 'LOCKED: Too many wrong PINs. Another Manager needs to reset your PIN.'
+      else 'LOCKED: Too many wrong PINs. Ask your manager to reset your PIN.' end);
   end if;
   if s.pin_hash <> crypt(coalesce(p_pin,''), s.pin_hash) then
     update public.staff set failed_attempts = failed_attempts + 1,
-           locked_until = case when failed_attempts + 1 >= 5 then now() + interval '5 minutes' else null end
+           locked_until = case when failed_attempts + 1 >= 3 then 'infinity'::timestamptz else null end
      where id = s.id;
+    v_left := 3 - (s.failed_attempts + 1);
     -- commit the failed attempt even though we report an error
-    return jsonb_build_object('error', case when s.failed_attempts + 1 >= 5
-                                       then 'Too many wrong PINs. Locked for 5 minutes.'
-                                       else 'Wrong PIN. Please try again.' end);
+    return jsonb_build_object('error', case when v_left <= 0
+                                       then 'LOCKED: That was the 3rd wrong PIN. Your account is locked until your manager resets your PIN.'
+                                       when v_left = 1 then 'Wrong PIN. You have 1 try left before your account is locked.'
+                                       else 'Wrong PIN. You have ' || v_left || ' tries left before your account is locked.' end,
+                              'locked', v_left <= 0, 'left', greatest(v_left, 0));
   end if;
   update public.staff set failed_attempts = 0, locked_until = null, last_login = now() where id = s.id;
   delete from public.sessions where expires_at < now();
-  insert into public.sessions(staff_id) values (s.id) returning token into v_token;
+  insert into public.sessions(staff_id, expires_at) values (s.id, now() + make_interval(days => krd_private.session_days(s.role))) returning token into v_token;
   return jsonb_build_object('token', v_token, 'me', krd_private.me_json(s));
 end $$;
 
@@ -455,6 +467,32 @@ create or replace function public.logout(p_token uuid)
 returns void language sql security definer set search_path = public as $$
   delete from public.sessions where token = p_token
 $$;
+
+-- Sign out of every phone and computer (this one too). Notification subscriptions on those devices are dropped as well.
+create or replace function public.logout_all(p_token uuid)
+returns jsonb language plpgsql security definer set search_path = public, extensions as $$
+declare s public.staff := krd_private.auth(p_token); v_n int;
+begin
+  delete from public.sessions where staff_id = s.id;
+  get diagnostics v_n = row_count;
+  delete from public.push_subscriptions where staff_id = s.id;
+  return jsonb_build_object('devices', v_n);
+end $$;
+
+-- A Manager/Administrator signs someone else out everywhere (lost phone, someone left a shared device signed in)
+create or replace function public.signout_person(p_token uuid, p_staff_id uuid)
+returns jsonb language plpgsql security definer set search_path = public, extensions as $$
+declare s public.staff := krd_private.auth_office(p_token); v_role text; v_name text; v_n int;
+begin
+  select role, name into v_role, v_name from public.staff where id = p_staff_id;
+  if v_name is null then perform krd_private.err('Person not found.'); end if;
+  if s.role = 'administrator' and v_role = 'admin' then perform krd_private.err('Only a Manager can sign a Manager out.'); end if;
+  if p_staff_id = s.id then perform krd_private.err('To sign yourself out of other devices, use Me → Sign out of all devices.'); end if;
+  delete from public.sessions where staff_id = p_staff_id;
+  get diagnostics v_n = row_count;
+  delete from public.push_subscriptions where staff_id = p_staff_id;
+  return jsonb_build_object('name', v_name, 'devices', v_n);
+end $$;
 
 create or replace function public.me(p_token uuid)
 returns jsonb language plpgsql security definer set search_path = public, extensions as $$
@@ -530,13 +568,25 @@ begin
                    and not exists(select 1 from public.release_note_acks a where a.note_id = n.id and a.staff_id = s.id)));
 end $$;
 
+drop function if exists public.change_my_pin(uuid, text, text);
 create or replace function public.change_my_pin(p_token uuid, p_old text, p_new text)
-returns void language plpgsql security definer set search_path = public, extensions as $$
-declare s public.staff := krd_private.auth(p_token);
+returns jsonb language plpgsql security definer set search_path = public, extensions as $$
+declare s public.staff := krd_private.auth(p_token); v_left int;
 begin
-  if s.pin_hash <> crypt(coalesce(p_old,''), s.pin_hash) then perform krd_private.err('Current PIN is wrong.'); end if;
+  if s.pin_hash <> crypt(coalesce(p_old,''), s.pin_hash) then
+    -- guessing the current PIN counts towards the same 3-strike lock as signing in
+    update public.staff set failed_attempts = failed_attempts + 1,
+           locked_until = case when failed_attempts + 1 >= 3 then 'infinity'::timestamptz else null end
+     where id = s.id;
+    v_left := 3 - (s.failed_attempts + 1);
+    if v_left <= 0 then delete from public.sessions where staff_id = s.id; end if;
+    return jsonb_build_object('error', case when v_left <= 0 then 'LOCKED: That was the 3rd wrong PIN. Your account is locked until your manager resets your PIN.'
+                                            else 'Current PIN is wrong. You have ' || v_left || ' ' || case when v_left = 1 then 'try' else 'tries' end || ' left before your account is locked.' end,
+                              'locked', v_left <= 0);
+  end if;
   if p_new !~ '^[0-9]{4,8}$' then perform krd_private.err('PIN must be 4 to 8 digits.'); end if;
-  update public.staff set pin_hash = crypt(p_new, gen_salt('bf', 8)) where id = s.id;
+  update public.staff set pin_hash = crypt(p_new, gen_salt('bf', 8)), failed_attempts = 0 where id = s.id;
+  return jsonb_build_object('ok', true);
 end $$;
 
 -- ---------------------------------------------------------------------
@@ -2262,7 +2312,7 @@ create table if not exists public.toi_shifts (
 create index if not exists toi_shifts_time_idx on public.toi_shifts (ends_at, starts_at);
 alter table public.toi_shifts add column if not exists hidden boolean not null default false;
 alter table public.toi_shifts drop constraint if exists toi_shifts_kind_check;
-alter table public.toi_shifts add constraint toi_shifts_kind_check check (kind in ('coverage','test_train','assessment','audits'));
+alter table public.toi_shifts add constraint toi_shifts_kind_check check (kind in ('coverage','test_train','assessment','audits','leave'));
 create unique index if not exists toi_shifts_roster_uq on public.toi_shifts (staff_id, starts_at) where source = 'roster';
 alter table public.toi_shifts enable row level security;
 revoke all on public.toi_shifts from anon, authenticated;
@@ -2270,7 +2320,7 @@ do $$ begin execute 'revoke all on sequence public.toi_shifts_id_seq from anon, 
 
 create or replace function krd_private.toi_kind_label(k text) returns text
 language sql immutable as $$
-  select case k when 'coverage' then 'Coverage' when 'test_train' then 'Test train' when 'assessment' then 'Assessment' else 'Audits / Routes' end
+  select case k when 'coverage' then 'Coverage' when 'test_train' then 'Test train' when 'assessment' then 'Assessment' when 'leave' then 'Annual Leave' else 'Audits / Routes' end
 $$;
 
 -- What the card shows (same answer for everyone)
@@ -2281,10 +2331,10 @@ language sql stable security definer set search_path = public as $$
               'name', st.name, 'kind', t.kind, 'kind_label', krd_private.toi_kind_label(t.kind),
               'ends_at', t.ends_at, 'phone', nullif(regexp_replace(coalesce(st.phone, ''), '[^0-9+]', '', 'g'), '')) order by t.starts_at)
             from public.toi_shifts t join public.staff st on st.id = t.staff_id
-           where st.active and st.role = 'admin' and not t.hidden and t.starts_at <= now() and t.ends_at > now()), '[]'::jsonb),
+           where st.active and st.role = 'admin' and not t.hidden and t.kind <> 'leave' and t.starts_at <= now() and t.ends_at > now()), '[]'::jsonb),
     'next', (select jsonb_build_object('name', st.name, 'starts_at', t.starts_at, 'kind_label', krd_private.toi_kind_label(t.kind))
                from public.toi_shifts t join public.staff st on st.id = t.staff_id
-              where st.active and st.role = 'admin' and not t.hidden and t.starts_at > now()
+              where st.active and st.role = 'admin' and not t.hidden and t.kind <> 'leave' and t.starts_at > now()
                 -- only today's or tomorrow's next shift is shown
                 and t.starts_at < ((now() at time zone 'Australia/Brisbane')::date + 2) at time zone 'Australia/Brisbane'
               order by t.starts_at limit 1),
@@ -2319,7 +2369,7 @@ begin
   if p_starts is null or p_ends is null then perform krd_private.err('Start and finish are required.'); end if;
   if p_ends <= p_starts then perform krd_private.err('The finish must be after the start.'); end if;
   if p_ends - p_starts > interval '24 hours' then perform krd_private.err('A shift can''t be longer than 24 hours.'); end if;
-  if coalesce(p_kind, '') not in ('coverage','test_train','assessment','audits') then perform krd_private.err('Choose the shift type.'); end if;
+  if coalesce(p_kind, '') not in ('coverage','test_train','assessment','audits','leave') then perform krd_private.err('Choose the shift type.'); end if;
   if exists(select 1 from public.toi_shifts where staff_id = s.id and id is distinct from p_id and source = 'manual' and not hidden
              and starts_at < p_ends and ends_at > p_starts) then
     perform krd_private.err('That overlaps another of your shifts.');
@@ -2351,9 +2401,9 @@ create or replace function public.end_shift_now(p_token uuid)
 returns void language plpgsql security definer set search_path = public, extensions as $$
 declare s public.staff := krd_private.auth(p_token, true);
 begin
-  delete from public.toi_shifts where staff_id = s.id and source = 'manual' and starts_at > now() - interval '1 minute' and starts_at <= now() and ends_at > now();
+  delete from public.toi_shifts where staff_id = s.id and source = 'manual' and kind <> 'leave' and starts_at > now() - interval '1 minute' and starts_at <= now() and ends_at > now();
   -- ending early makes it yours, so the next roster sync won't switch you back on
-  update public.toi_shifts set ends_at = now(), source = 'manual' where staff_id = s.id and not hidden and starts_at <= now() and ends_at > now();
+  update public.toi_shifts set ends_at = now(), source = 'manual' where staff_id = s.id and not hidden and kind <> 'leave' and starts_at <= now() and ends_at > now();
 end $$;
 
 create or replace function public.save_my_phone(p_token uuid, p_phone text)
@@ -2458,6 +2508,138 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------
+--  SECONDARY STORE (Manager only)
+--  The extra stock kept behind the front-of-house store. Only a Manager can
+--  see these levels or move stock: nothing here is in list_items, the item
+--  lists staff see, stocktakes, reports or exports.
+--  Moving stock FOH-ward adds a normal 'receive' line to the FOH history
+--  ("From secondary store"), so the FOH numbers always add up.
+-- ---------------------------------------------------------------------
+create table if not exists public.secondary_stock (
+  item_id    uuid primary key references public.items(id) on delete cascade,
+  qty        int not null default 0 check (qty >= 0),
+  updated_at timestamptz not null default now()
+);
+create table if not exists public.secondary_log (
+  id               bigserial primary key,
+  item_id          uuid not null references public.items(id) on delete cascade,
+  kind             text not null check (kind in ('receive','count','transfer')),
+  secondary_change int not null,
+  foh_change       int not null default 0,
+  note             text,
+  created_at       timestamptz not null default now()
+);
+create index if not exists secondary_log_idx on public.secondary_log (id desc);
+do $$
+declare t text;
+begin
+  foreach t in array array['secondary_stock','secondary_log'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('revoke all on public.%I from public', t);
+    begin execute format('revoke all on public.%I from anon, authenticated', t); exception when undefined_object then null; end;
+  end loop;
+  begin execute 'revoke all on sequence public.secondary_log_id_seq from anon, authenticated'; exception when others then null; end;
+end $$;
+
+-- Every item with its secondary level, FOH level and par (Manager only)
+create or replace function public.list_secondary(p_token uuid)
+returns jsonb language plpgsql security definer set search_path = public, extensions as $$
+declare s public.staff := krd_private.auth(p_token, true);
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object(
+      'id', i.id, 'name', i.name, 'category', i.category, 'unit', i.unit, 'code', i.code,
+      'on_hand', i.on_hand, 'par', i.par, 'order_up_to', i.order_up_to,
+      'low', (i.par > 0 and i.on_hand <= i.par), 'secondary', coalesce(ss.qty, 0),
+      'need', case when i.par > 0 and i.on_hand <= i.par then krd_private.suggest_order(i) else 0 end,
+      'img', (select ver from public.item_images where item_id = i.id))
+      order by lower(i.category), lower(i.name))
+    from public.items i left join public.secondary_stock ss on ss.item_id = i.id where i.active), '[]'::jsonb);
+end $$;
+
+-- Stock arriving into the secondary store: [{"item_id": "...", "qty": 24}]
+create or replace function public.secondary_receive(p_token uuid, p_lines jsonb, p_note text default null)
+returns jsonb language plpgsql security definer set search_path = public, extensions as $$
+declare s public.staff := krd_private.auth(p_token, true); l jsonb; v_qty int; v_n int := 0;
+begin
+  if jsonb_typeof(p_lines) <> 'array' or jsonb_array_length(p_lines) = 0 then perform krd_private.err('Nothing selected.'); end if;
+  for l in select * from jsonb_array_elements(p_lines) loop
+    v_qty := (l->>'qty')::int;
+    continue when v_qty is null or v_qty = 0;
+    if v_qty < 0 or v_qty > 100000 then perform krd_private.err('Invalid quantity.'); end if;
+    perform 1 from public.items where id = (l->>'item_id')::uuid and active;
+    if not found then perform krd_private.err('Item not found.'); end if;
+    insert into public.secondary_stock(item_id, qty) values ((l->>'item_id')::uuid, v_qty)
+      on conflict (item_id) do update set qty = public.secondary_stock.qty + v_qty, updated_at = now();
+    insert into public.secondary_log(item_id, kind, secondary_change, note)
+      values ((l->>'item_id')::uuid, 'receive', v_qty, nullif(left(trim(coalesce(p_note, '')), 200), ''));
+    v_n := v_n + 1;
+  end loop;
+  return jsonb_build_object('lines', v_n);
+end $$;
+
+-- Counting the secondary store: sets the level to what you counted [{"item_id": "...", "counted": 12}]
+create or replace function public.secondary_count(p_token uuid, p_lines jsonb, p_note text default null)
+returns jsonb language plpgsql security definer set search_path = public, extensions as $$
+declare s public.staff := krd_private.auth(p_token, true); l jsonb; v_new int; v_old int; v_n int := 0;
+begin
+  if jsonb_typeof(p_lines) <> 'array' or jsonb_array_length(p_lines) = 0 then perform krd_private.err('Nothing to save.'); end if;
+  for l in select * from jsonb_array_elements(p_lines) loop
+    v_new := (l->>'counted')::int;
+    continue when v_new is null;
+    if v_new < 0 or v_new > 1000000 then perform krd_private.err('Invalid count.'); end if;
+    perform 1 from public.items where id = (l->>'item_id')::uuid and active;
+    if not found then perform krd_private.err('Item not found.'); end if;
+    select qty into v_old from public.secondary_stock where item_id = (l->>'item_id')::uuid for update;
+    v_old := coalesce(v_old, 0);
+    continue when v_new = v_old;
+    insert into public.secondary_stock(item_id, qty) values ((l->>'item_id')::uuid, v_new)
+      on conflict (item_id) do update set qty = v_new, updated_at = now();
+    insert into public.secondary_log(item_id, kind, secondary_change, note)
+      values ((l->>'item_id')::uuid, 'count', v_new - v_old, coalesce(nullif(left(trim(coalesce(p_note, '')), 200), ''), 'Count'));
+    v_n := v_n + 1;
+  end loop;
+  return jsonb_build_object('lines', v_n);
+end $$;
+
+-- Move stock from the secondary store to the front-of-house store [{"item_id": "...", "qty": 6}]
+create or replace function public.secondary_transfer(p_token uuid, p_lines jsonb, p_note text default null)
+returns jsonb language plpgsql security definer set search_path = public, extensions as $$
+declare s public.staff := krd_private.auth(p_token, true); l jsonb; v_qty int; v_have int; v_name text; v_n int := 0; v_units int := 0;
+        v_note text := nullif(left(trim(coalesce(p_note, '')), 160), '');
+begin
+  if jsonb_typeof(p_lines) <> 'array' or jsonb_array_length(p_lines) = 0 then perform krd_private.err('Nothing selected.'); end if;
+  for l in select * from jsonb_array_elements(p_lines) loop
+    v_qty := (l->>'qty')::int;
+    continue when v_qty is null or v_qty = 0;
+    if v_qty < 0 or v_qty > 100000 then perform krd_private.err('Invalid quantity.'); end if;
+    select name into v_name from public.items where id = (l->>'item_id')::uuid and active for update;
+    if v_name is null then perform krd_private.err('Item not found.'); end if;
+    select qty into v_have from public.secondary_stock where item_id = (l->>'item_id')::uuid for update;
+    v_have := coalesce(v_have, 0);
+    if v_qty > v_have then perform krd_private.err(format('%s: only %s in the secondary store.', v_name, v_have)); end if;
+    update public.secondary_stock set qty = qty - v_qty, updated_at = now() where item_id = (l->>'item_id')::uuid;
+    update public.items set on_hand = on_hand + v_qty, updated_at = now() where id = (l->>'item_id')::uuid;
+    insert into public.transactions(item_id, staff_id, kind, qty, note)
+      values ((l->>'item_id')::uuid, s.id, 'receive', v_qty, 'From secondary store' || coalesce(' · ' || v_note, ''));
+    insert into public.secondary_log(item_id, kind, secondary_change, foh_change, note)
+      values ((l->>'item_id')::uuid, 'transfer', -v_qty, v_qty, v_note);
+    v_n := v_n + 1; v_units := v_units + v_qty;
+  end loop;
+  perform krd_private.refresh_alerts();
+  return jsonb_build_object('lines', v_n, 'units', v_units);
+end $$;
+
+create or replace function public.list_secondary_log(p_token uuid, p_limit int default 60)
+returns jsonb language plpgsql security definer set search_path = public, extensions as $$
+declare s public.staff := krd_private.auth(p_token, true);
+begin
+  return coalesce((select jsonb_agg(x order by x.id desc) from (
+    select g.id, g.kind, g.secondary_change, g.foh_change, g.note, g.created_at, it.name as item, it.unit
+      from public.secondary_log g join public.items it on it.id = g.item_id
+     order by g.id desc limit least(greatest(coalesce(p_limit, 60), 1), 500)) x), '[]'::jsonb);
+end $$;
+
+-- ---------------------------------------------------------------------
 --  PERMISSIONS: the app (anon key) may call only the public API functions.
 -- ---------------------------------------------------------------------
 do $$
@@ -2469,7 +2651,7 @@ begin
   end loop;
   for f in select p.oid::regprocedure as sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
             where n.nspname = 'public' and p.proname = any(array[
-              'app_status','setup_first_admin','list_people','login','logout','me','heartbeat','change_my_pin',
+              'app_status','setup_first_admin','list_people','login','logout','logout_all','signout_person','me','heartbeat','change_my_pin',
               'list_items','take_items','my_history','undo_take',
               'admin_dashboard','save_item','archive_item','import_items','receive_stock','list_transactions',
               'tracks_pending','tracks_mark_entered',
@@ -2486,11 +2668,16 @@ begin
               'my_uniform_orders','uniform_got_it','tracks_link_info','tracks_link_set',
               'send_suggestion','shared_suggestions','list_suggestions','update_suggestion','seen_suggestions','delete_suggestion',
               'toi_status','my_shifts','save_shift','delete_shift','end_shift_now','save_my_phone',
-              'roster_inbound','roster_link_info','roster_link_set']) loop
+              'roster_inbound','roster_link_info','roster_link_set',
+              'list_secondary','secondary_receive','secondary_count','secondary_transfer','list_secondary_log']) loop
     begin
       execute format('grant execute on function %s to anon, authenticated', f.sig);
     exception when undefined_object then null; end;
   end loop;
 end $$;
+
+-- Shorter sign-ins: tighten any sessions that were issued under the old 120-day rule
+update public.sessions se set expires_at = least(se.expires_at, now() + make_interval(days => krd_private.session_days(st.role)))
+  from public.staff st where st.id = se.staff_id;
 
 -- Done. 🎉
